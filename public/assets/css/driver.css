@@ -1,0 +1,98 @@
+/* m-taxi haydovchi sayti — telefon uchun */
+body { background: var(--bg); }
+.d-wrap { max-width: 560px; margin: 0 auto; min-height: 100vh; min-height: 100dvh; padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+
+.d-top { background: var(--ink); color: #fff; padding: calc(16px + env(safe-area-inset-top)) 18px 64px; position: relative; overflow: hidden; }
+.d-top::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 10px; background: var(--checker); background-size: 10px 10px; opacity: .95; }
+.d-top .logo { color: #fff; font-size: 17px; }
+.d-top .logo-mark { width: 30px; height: 30px; border-radius: 9px; font-size: 17px; }
+.d-who { display: flex; align-items: center; gap: 14px; margin-top: 18px; }
+.d-who h2 { font-size: 18px; }
+.d-who .sub { color: #a6aab4; font-size: 13px; margin-top: 3px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.d-who .plate { background: #fff; color: var(--ink); border-color: #fff; }
+.d-top .btn.ghost { color: #c9ccd4; }
+.d-top .btn.ghost:hover { background: #2a2d35; }
+
+.d-body { padding: 0 14px; margin-top: -46px; position: relative; z-index: 2; display: flex; flex-direction: column; gap: 12px; }
+
+/* Liniya tugmasi */
+.power { background: #fff; border-radius: var(--r-lg); box-shadow: var(--shadow); padding: 16px; display: flex; align-items: center; gap: 14px; }
+.power-btn { width: 64px; height: 64px; border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center; background: var(--line-2); color: var(--ink-2); transition: .2s; flex-shrink: 0; }
+.power-btn .icon { width: 28px; height: 28px; stroke-width: 2.5; }
+.power-btn.on { background: var(--green); color: #fff; box-shadow: 0 0 0 6px var(--green-soft); }
+.power-btn.busy { background: var(--blue); color: #fff; box-shadow: 0 0 0 6px var(--blue-soft); }
+.power h3 { font-size: 17px; }
+.power .muted { font-size: 13px; }
+.pulse-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 6px; animation: pulse 1.6s infinite; vertical-align: 1px; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(23,148,95,.5); } 70% { box-shadow: 0 0 0 8px rgba(23,148,95,0); } 100% { box-shadow: 0 0 0 0 rgba(23,148,95,0); } }
+
+.mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.mini > div { background: #fff; border-radius: var(--r); padding: 12px; box-shadow: var(--shadow); }
+.mini b { display: block; font-family: var(--display); font-size: 17px; font-weight: 600; }
+.mini span { font-size: 12px; color: var(--ink-3); font-weight: 600; }
+
+.alert { border-radius: var(--r); padding: 12px 14px; font-size: 14px; font-weight: 600; display: flex; gap: 10px; align-items: flex-start; }
+.alert .icon { margin-top: 2px; }
+.alert.red { background: var(--red-soft); color: #a3291c; }
+.alert.yellow { background: var(--sun-soft); color: #7a5300; }
+
+.sec-title { font-family: var(--display); font-size: 15px; font-weight: 600; margin: 8px 4px 0; display: flex; align-items: center; justify-content: space-between; }
+
+/* Taklif kartasi */
+.offer { background: #fff; border-radius: var(--r-lg); box-shadow: var(--shadow); padding: 16px; border: 2px solid transparent; animation: pop .25s; }
+.offer.new { border-color: var(--sun); }
+.offer-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.offer .price { font-family: var(--display); font-size: 24px; font-weight: 600; letter-spacing: -.02em; }
+.offer .route { font-weight: 700; font-size: 15px; }
+.offer-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 12px 0 14px; font-size: 13.5px; color: var(--ink-2); font-weight: 600; }
+.offer-meta span { display: inline-flex; align-items: center; gap: 5px; }
+.offer-meta .icon { width: 15px; height: 15px; color: var(--ink-3); }
+.offer-actions { display: grid; grid-template-columns: 1fr 2fr; gap: 8px; }
+
+/* Joriy buyurtma */
+.trip { background: #fff; border-radius: var(--r-lg); box-shadow: var(--shadow); overflow: hidden; }
+.trip .map { border-radius: 0; height: 240px; min-height: 0; }
+.trip-body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.stepper { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.stepper div { height: 5px; border-radius: 99px; background: var(--line); }
+.stepper div.on { background: var(--sun-2); }
+.stage { display: flex; justify-content: space-between; align-items: center; }
+.stage h3 { font-size: 18px; }
+.client { display: flex; align-items: center; gap: 12px; padding: 12px; background: var(--bg); border-radius: var(--r); }
+.client b { font-size: 15px; }
+.call { width: 46px; height: 46px; border-radius: 14px; background: var(--green); color: #fff; display: grid; place-items: center; flex-shrink: 0; }
+.trip-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.trip-grid > div { background: var(--bg); border-radius: 12px; padding: 10px 12px; }
+.trip-grid span { display: block; font-size: 12px; color: var(--ink-3); font-weight: 600; }
+.trip-grid b { font-size: 15px; }
+
+.empty-state { background: #fff; border-radius: var(--r-lg); box-shadow: var(--shadow); padding: 30px 20px; text-align: center; color: var(--ink-2); }
+.empty-state .radar { width: 84px; height: 84px; margin: 0 auto 14px; border-radius: 50%; background: var(--sun-soft); display: grid; place-items: center; position: relative; }
+.empty-state .radar::before, .empty-state .radar::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--sun); animation: ring 2.4s infinite; }
+.empty-state .radar::after { animation-delay: 1.2s; }
+.empty-state .radar .icon { width: 34px; height: 34px; color: #9a6a00; }
+.empty-state.idle .radar::before, .empty-state.idle .radar::after { display: none; }
+@keyframes ring { from { transform: scale(.8); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
+.empty-state h3 { font-size: 16px; color: var(--ink); margin-bottom: 4px; }
+
+.routes-card { background: #fff; border-radius: var(--r-lg); box-shadow: var(--shadow); padding: 16px; }
+.routes-card .chip { padding: 9px 14px; }
+
+.list-card { background: #fff; border-radius: var(--r-lg); box-shadow: var(--shadow); padding: 6px 16px; }
+.list-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line-2); }
+.list-item:last-child { border-bottom: 0; }
+
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; background: rgba(255,255,255,.96); backdrop-filter: blur(10px); border-top: 1px solid var(--line); padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+.tabbar-in { max-width: 560px; margin: 0 auto; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.tab { border: 0; background: none; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px; border-radius: 12px; font-size: 12px; font-weight: 700; color: var(--ink-3); cursor: pointer; position: relative; }
+.tab .icon { width: 22px; height: 22px; }
+.tab.on { color: var(--ink); }
+.tab.on .icon { color: var(--sun-2); }
+.tab .dot { position: absolute; top: 4px; left: calc(50% + 8px); min-width: 18px; height: 18px; border-radius: 99px; background: var(--red); color: #fff; font-size: 11px; display: grid; place-items: center; padding: 0 5px; }
+
+.gps { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 99px; background: #2a2d35; color: #c9ccd4; }
+.gps i { width: 7px; height: 7px; border-radius: 50%; background: #8d919c; }
+.gps.ok i { background: #3ddc97; }
+.gps.bad i { background: var(--red); }
+
+.toasts { bottom: calc(96px + env(safe-area-inset-bottom)); }

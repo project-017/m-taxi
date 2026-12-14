@@ -1,0 +1,166 @@
+// Haydovchi sayti API — /api/driver/*
+const { db, must, httpError, getSetting } = require('./_lib/db');
+const { sign, requireRole, checkPassword } = require('./_lib/auth');
+const { dayStartTashkent, handler, pathParts, body, roadKm, num, inRegion } = require('./_lib/util');
+const { ACTIVE, refs, expireStale, notifyClient, dispatchOrder } = require('./_lib/orders');
+
+const now = () => new Date().toISOString();
+const PUBLIC = 'id,full_name,phone,login,car_model,car_color,car_number,seats,status,route_ids,lat,lng,location_at,subscription_until,blocked,rating,trips';
+const subActive = (d) => d.subscription_until && new Date(d.subscription_until) > new Date();
+
+async function me(id) {
+  const d = must(await db().from('drivers').select(PUBLIC).eq('id', id).maybeSingle());
+  if (!d) throw httpError(401, 'Hisob topilmadi. Qaytadan kiring');
+  if (d.blocked) throw httpError(403, 'Hisobingiz bloklangan. Dispetcher bilan bog\'laning');
+  return d;
+}
+
+async function currentOrder(driverId) {
+  return must(await db().from('orders').select('*, clients(full_name, phone, username)')
+    .eq('driver_id', driverId).in('status', ACTIVE).order('accepted_at', { ascending: false }).limit(1).maybeSingle());
+}
+
+async function offersFor(d) {
+  if (d.status !== 'online' || !subActive(d) || !d.route_ids.length) return [];
+  const cfg = await getSetting('dispatch');
+  const since = new Date(Date.now() - cfg.expire_minutes * 60000).toISOString();
+  const [orders, mine] = await Promise.all([
+    db().from('orders').select('*, clients(full_name)').eq('status', 'searching').in('route_id', d.route_ids).gt('created_at', since).order('created_at'),
+    db().from('order_offers').select('order_id, rejected').eq('driver_id', d.id)
+  ]);
+  const offers = new Map(must(mine).map((o) => [String(o.order_id), o]));
+  const openAfter = cfg.open_after_seconds * 1000;
+  return must(orders)
+    .filter((o) => {
+      const off = offers.get(String(o.id));
+      if (off?.rejected) return false;
+      // Avval faqat eng yaqin haydovchilarga, belgilangan vaqtdan so'ng hammaga ko'rinadi
+      return off || Date.now() - new Date(o.created_at).getTime() > openAfter;
+    })
+    .map((o) => ({
+      ...o,
+      client_name: o.clients?.full_name || 'Mijoz',
+      clients: undefined,
+      to_client_km: d.lat ? Math.round(roadKm(d, { lat: o.pickup_lat, lng: o.pickup_lng }) * 10) / 10 : null
+    }))
+    .sort((a, b) => (a.to_client_km ?? 999) - (b.to_client_km ?? 999));
+}
+
+async function todayStats(driverId) {
+  const rows = must(await db().from('orders').select('price').eq('driver_id', driverId).eq('status', 'done').gte('finished_at', dayStartTashkent()));
+  return { trips: rows.length, earned: rows.reduce((s, r) => s + r.price, 0) };
+}
+
+// Holatni o'zgartirish: faqat shu haydovchining buyurtmasi va kutilgan holatda bo'lsa
+async function transition(d, orderId, from, to, stamp) {
+  const [o] = must(await db().from('orders').update({ status: to, [stamp]: now() })
+    .eq('id', orderId).eq('driver_id', d.id).eq('status', from).select('*'));
+  if (!o) throw httpError(409, 'Buyurtma holati o\'zgargan. Sahifani yangilang');
+  return o;
+}
+
+module.exports = handler(async (req) => {
+  const [a, b, c] = pathParts(req, '/api/driver');
+  const m = req.method;
+
+  if (a === 'login' && m === 'POST') {
+    const { login, password } = body(req);
+    const d = must(await db().from('drivers').select('id, password_hash, blocked, full_name').eq('login', String(login || '').trim().toLowerCase()).maybeSingle());
+    if (!d || !checkPassword(password, d.password_hash)) throw httpError(401, 'Login yoki parol noto\'g\'ri');
+    if (d.blocked) throw httpError(403, 'Hisobingiz bloklangan. Dispetcher bilan bog\'laning');
+    return { token: sign({ role: 'driver', id: d.id }), name: d.full_name };
+  }
+
+  const auth = requireRole(req, 'driver');
+  const d = await me(auth.id);
+
+  // Asosiy holat: profil, joriy buyurtma, takliflar (har 5 soniyada so'raladi)
+  if (a === 'poll' && m === 'GET') {
+    await expireStale();
+    const [current, offers, today, { routes }, general] = await Promise.all([
+      currentOrder(d.id), offersFor(d), todayStats(d.id), refs(), getSetting('general')
+    ]);
+    if (current) {
+      current.client = current.clients; delete current.clients;
+    }
+    return { driver: d, current, offers, today, routes: routes.filter((r) => r.active), support: general, serverTime: now() };
+  }
+
+  if (a === 'status' && m === 'POST') {
+    const online = !!body(req).online;
+    if (d.status === 'busy') throw httpError(400, 'Faol buyurtmani yakunlamaguningizcha holatni o\'zgartirib bo\'lmaydi');
+    if (online && !subActive(d)) throw httpError(402, 'Abonent to\'lovi muddati tugagan. Liniyaga chiqish uchun dispetcherga to\'lov qiling');
+    if (online && !d.route_ids.length) throw httpError(400, 'Avval qaysi yo\'nalishlarda ishlashingizni tanlang');
+    must(await db().from('drivers').update({ status: online ? 'online' : 'offline' }).eq('id', d.id));
+    return { status: online ? 'online' : 'offline' };
+  }
+
+  if (a === 'location' && m === 'POST') {
+    const p = body(req);
+    const lat = num(p.lat, 'Kenglik', { min: -90, max: 90 }), lng = num(p.lng, 'Uzunlik', { min: -180, max: 180 });
+    if (!inRegion(lat, lng)) return { ok: true, outside: true };
+    must(await db().from('drivers').update({ lat, lng, location_at: now() }).eq('id', d.id));
+    return { ok: true };
+  }
+
+  if (a === 'routes' && m === 'PUT') {
+    const { routes } = await refs();
+    const ids = (body(req).route_ids || []).filter((id) => routes.some((r) => r.id === id && r.active));
+    must(await db().from('drivers').update({ route_ids: ids }).eq('id', d.id));
+    return { route_ids: ids };
+  }
+
+  if (a === 'history' && m === 'GET') {
+    const rows = must(await db().from('orders').select('id, route_id, price, passengers, distance_km, status, created_at, finished_at, rating')
+      .eq('driver_id', d.id).in('status', ['done', 'cancelled']).order('created_at', { ascending: false }).limit(50));
+    const pays = must(await db().from('subscription_payments').select('*').eq('driver_id', d.id).order('created_at', { ascending: false }).limit(10));
+    return { orders: rows, payments: pays };
+  }
+
+  if (a === 'orders' && b && m === 'POST') {
+    const id = Number(b);
+    if (c === 'accept') {
+      if (d.status !== 'online') throw httpError(400, d.status === 'busy' ? 'Sizda faol buyurtma bor' : 'Avval liniyaga chiqing');
+      if (!subActive(d)) throw httpError(402, 'Abonent to\'lovi muddati tugagan');
+      const [o] = must(await db().from('orders').update({ status: 'accepted', driver_id: d.id, accepted_at: now() })
+        .eq('id', id).eq('status', 'searching').in('route_id', d.route_ids).select('*'));
+      if (!o) throw httpError(409, 'Kechikdingiz — buyurtmani boshqa haydovchi oldi yoki bekor qilindi');
+      must(await db().from('drivers').update({ status: 'busy' }).eq('id', d.id));
+      await notifyClient(o, 'accepted', d);
+      return o;
+    }
+    if (c === 'reject') {
+      must(await db().from('order_offers').upsert({ order_id: id, driver_id: d.id, rejected: true }, { onConflict: 'order_id,driver_id' }));
+      return { ok: true };
+    }
+    if (c === 'arrived') {
+      const o = await transition(d, id, 'accepted', 'arrived', 'arrived_at');
+      await notifyClient(o, 'arrived', d);
+      return o;
+    }
+    if (c === 'start') {
+      const o = await transition(d, id, 'arrived', 'ontrip', 'started_at');
+      await notifyClient(o, 'ontrip', d);
+      return o;
+    }
+    if (c === 'finish') {
+      const o = await transition(d, id, 'ontrip', 'done', 'finished_at');
+      must(await db().from('drivers').update({ status: 'online', trips: d.trips + 1 }).eq('id', d.id));
+      await notifyClient(o, 'done', d);
+      return o;
+    }
+    if (c === 'cancel') {
+      // Haydovchi voz kechsa — buyurtma qayta qidiruvga qaytadi
+      const [o] = must(await db().from('orders').update({ status: 'searching', driver_id: null, accepted_at: null, arrived_at: null, created_at: now() })
+        .eq('id', id).eq('driver_id', d.id).in('status', ['accepted', 'arrived']).select('*'));
+      if (!o) throw httpError(409, 'Bu buyurtmani bekor qilib bo\'lmaydi');
+      must(await db().from('order_offers').upsert({ order_id: id, driver_id: d.id, rejected: true }, { onConflict: 'order_id,driver_id' }));
+      must(await db().from('drivers').update({ status: 'online' }).eq('id', d.id));
+      await notifyClient(o, 'driver_cancelled');
+      await dispatchOrder(o);
+      return { ok: true };
+    }
+  }
+
+  throw httpError(404, 'Topilmadi');
+});

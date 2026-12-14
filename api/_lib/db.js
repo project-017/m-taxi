@@ -1,0 +1,54 @@
+// Supabase ulanishi — FAQAT serverda, service role kaliti bilan.
+const { createClient } = require('@supabase/supabase-js');
+
+let client;
+function db() {
+  if (client) return client;
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) throw httpError(500, 'Server sozlanmagan: SUPABASE_URL va SUPABASE_SERVICE_ROLE_KEY kerak');
+  client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  return client;
+}
+
+function httpError(status, message) {
+  const e = new Error(message);
+  e.status = status;
+  return e;
+}
+
+// Supabase javobini tekshirib, xato bo'lsa tashlaydi
+function must({ data, error }) {
+  if (error) {
+    if (error.code === '23505') throw httpError(400, 'Bunday yozuv allaqachon mavjud');
+    throw httpError(500, 'Ma\'lumotlar bazasi xatosi: ' + error.message);
+  }
+  return data;
+}
+
+// Sozlamalar (settings jadvali) — standart qiymatlar bilan
+const DEFAULTS = {
+  bot: {},
+  general: { support_phone: '', support_username: '' },
+  dispatch: { nearest_count: 5, open_after_seconds: 60, expire_minutes: 20, location_fresh_minutes: 30 },
+  subscription: {
+    trial_days: 3,
+    plans: [
+      { id: 'kunlik', name: '1 kunlik', days: 1, price: 10000 },
+      { id: 'haftalik', name: '1 haftalik', days: 7, price: 50000 },
+      { id: 'oylik', name: '1 oylik', days: 30, price: 150000 }
+    ]
+  }
+};
+
+async function getSetting(key) {
+  const row = must(await db().from('settings').select('value').eq('key', key).maybeSingle());
+  return { ...(DEFAULTS[key] || {}), ...(row ? row.value : {}) };
+}
+
+async function setSetting(key, value) {
+  must(await db().from('settings').upsert({ key, value, updated_at: new Date().toISOString() }));
+  return value;
+}
+
+module.exports = { db, must, httpError, getSetting, setSetting };

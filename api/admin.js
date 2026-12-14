@@ -1,0 +1,280 @@
+// Admin sayti API — /api/admin/*
+const crypto = require('crypto');
+const { db, must, httpError, getSetting, setSetting } = require('./_lib/db');
+const { sign, requireRole, hashPassword, safeEqual } = require('./_lib/auth');
+const { tg } = require('./_lib/telegram');
+const { dayStartTashkent, handler, pathParts, body, num, str, cleanPhone } = require('./_lib/util');
+const { OPEN, refs, cancelOrder } = require('./_lib/orders');
+
+const DRIVER_COLS = 'id,full_name,phone,login,car_model,car_color,car_number,seats,status,route_ids,lat,lng,location_at,subscription_until,blocked,rating,trips,note,created_at';
+const now = () => new Date().toISOString();
+
+function driverFields(p, { partial }) {
+  const out = {};
+  const set = (k, fn) => { if (!partial || p[k] !== undefined) out[k] = fn(p[k]); };
+  set('full_name', (v) => str(v, 'F.I.Sh.', { min: 3, max: 80 }));
+  set('phone', (v) => { const ph = cleanPhone(v); if (ph.length !== 9) throw httpError(400, 'Telefon raqam noto\'g\'ri (9 raqam)'); return ph; });
+  set('login', (v) => { const l = str(v, 'Login', { min: 3, max: 32 }).toLowerCase(); if (!/^[a-z0-9_.]+$/.test(l)) throw httpError(400, 'Login faqat lotin harflari, raqam, _ va . dan iborat bo\'lsin'); return l; });
+  set('car_model', (v) => str(v, 'Mashina modeli', { max: 60 }));
+  set('car_color', (v) => String(v || '').trim().slice(0, 30));
+  set('car_number', (v) => str(v, 'Davlat raqami', { max: 20 }).toUpperCase());
+  set('seats', (v) => num(v ?? 4, 'O\'rinlar soni', { min: 1, max: 20 }));
+  set('note', (v) => String(v || '').slice(0, 300));
+  if (p.route_ids !== undefined) out.route_ids = Array.isArray(p.route_ids) ? p.route_ids.map(String) : [];
+  if (p.blocked !== undefined) out.blocked = !!p.blocked;
+  if (p.password) {
+    if (String(p.password).length < 4) throw httpError(400, 'Parol kamida 4 belgidan iborat bo\'lsin');
+    out.password_hash = hashPassword(p.password);
+  }
+  return out;
+}
+
+module.exports = handler(async (req) => {
+  const [a, b, c] = pathParts(req, '/api/admin');
+  const m = req.method;
+
+  if (a === 'login' && m === 'POST') {
+    const { login, password } = body(req);
+    const L = process.env.ADMIN_LOGIN || 'admin', P = process.env.ADMIN_PASSWORD;
+    if (!P) throw httpError(500, 'Vercel sozlamalarida ADMIN_PASSWORD o\'rnatilmagan');
+    if (!safeEqual(String(login || '').trim(), L) || !safeEqual(String(password || ''), P)) throw httpError(401, 'Login yoki parol noto\'g\'ri');
+    return { token: sign({ role: 'admin' }, 60 * 60 * 24 * 7) };
+  }
+
+  requireRole(req, 'admin');
+
+  // ---------------- Bosh sahifa statistikasi ----------------
+  if (a === 'stats' && m === 'GET') {
+    const today = dayStartTashkent(), week = dayStartTashkent(6), month = dayStartTashkent(29);
+    const [drivers, clientsCount, orders, pays, { routes }] = await Promise.all([
+      db().from('drivers').select('id,status,subscription_until,blocked'),
+      db().from('clients').select('id', { count: 'exact', head: true }),
+      db().from('orders').select('id,status,price,route_id,created_at,finished_at').gte('created_at', week),
+      db().from('subscription_payments').select('amount,created_at').gte('created_at', month),
+      refs()
+    ]);
+    const ds = must(drivers), os = must(orders), ps = must(pays);
+    const t = Date.now();
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const from = dayStartTashkent(i), to = i ? dayStartTashkent(i - 1) : '9999';
+      const done = os.filter((o) => o.status === 'done' && o.finished_at >= from && o.finished_at < to);
+      days.push({ day: from, trips: done.length, sum: done.reduce((s, o) => s + o.price, 0) });
+    }
+    const todayOrders = os.filter((o) => o.created_at >= today);
+    return {
+      drivers: {
+        total: ds.length,
+        online: ds.filter((d) => d.status === 'online').length,
+        busy: ds.filter((d) => d.status === 'busy').length,
+        expired: ds.filter((d) => !d.blocked && (!d.subscription_until || new Date(d.subscription_until) < t)).length
+      },
+      clients: clientsCount.count || 0,
+      today: {
+        orders: todayOrders.length,
+        done: todayOrders.filter((o) => o.status === 'done').length,
+        cancelled: todayOrders.filter((o) => ['cancelled', 'expired'].includes(o.status)).length,
+        sum: todayOrders.filter((o) => o.status === 'done').reduce((s, o) => s + o.price, 0)
+      },
+      active: os.filter((o) => OPEN.includes(o.status)).length,
+      subscriptionMonth: ps.reduce((s, p) => s + p.amount, 0),
+      byRoute: routes.map((r) => ({ id: r.id, name: r.name, trips: os.filter((o) => o.route_id === r.id && o.status === 'done').length })),
+      days
+    };
+  }
+
+  // ---------------- Taksilar (haydovchilar) ----------------
+  if (a === 'drivers') {
+    if (!b && m === 'GET') return must(await db().from('drivers').select(DRIVER_COLS).order('created_at', { ascending: false }));
+    if (!b && m === 'POST') {
+      const p = body(req);
+      if (!p.password) throw httpError(400, 'Parol kiriting');
+      const f = driverFields(p, { partial: false });
+      const sub = await getSetting('subscription');
+      f.subscription_until = new Date(Date.now() + (sub.trial_days || 0) * 86400e3).toISOString();
+      const exists = must(await db().from('drivers').select('id').eq('login', f.login).maybeSingle());
+      if (exists) throw httpError(400, 'Bu login band. Boshqa login tanlang');
+      return must(await db().from('drivers').insert(f).select(DRIVER_COLS).single());
+    }
+    if (b && m === 'PATCH') {
+      const f = driverFields(body(req), { partial: true });
+      if (f.login) {
+        const exists = must(await db().from('drivers').select('id').eq('login', f.login).neq('id', b).maybeSingle());
+        if (exists) throw httpError(400, 'Bu login band');
+      }
+      if (f.blocked) {
+        const cur = must(await db().from('drivers').select('status').eq('id', b).single());
+        if (cur.status === 'busy') throw httpError(400, 'Haydovchi hozir buyurtmada. Buyurtma tugagach bloklang');
+        f.status = 'offline';
+      }
+      return must(await db().from('drivers').update(f).eq('id', b).select(DRIVER_COLS).single());
+    }
+    if (b && m === 'DELETE') {
+      const cur = must(await db().from('drivers').select('status').eq('id', b).maybeSingle());
+      if (!cur) throw httpError(404, 'Haydovchi topilmadi');
+      if (cur.status === 'busy') throw httpError(400, 'Haydovchi hozir buyurtmada');
+      must(await db().from('drivers').delete().eq('id', b));
+      return { ok: true };
+    }
+  }
+
+  // ---------------- Buyurtmalar ----------------
+  if (a === 'orders') {
+    if (!b && m === 'GET') {
+      const st = req.query.status;
+      let q = db().from('orders').select('*, clients(full_name, phone, username), drivers!orders_driver_id_fkey(full_name, car_number, phone)').order('created_at', { ascending: false }).limit(300);
+      if (st === 'active') q = q.in('status', OPEN);
+      else if (st) q = q.eq('status', st);
+      return must(await q);
+    }
+    if (b && c === 'cancel' && m === 'POST') return cancelOrder(Number(b), 'admin');
+  }
+
+  // ---------------- Mijozlar ----------------
+  if (a === 'clients') {
+    if (!b && m === 'GET') {
+      const [cl, os] = await Promise.all([
+        db().from('clients').select('id,username,full_name,phone,blocked,created_at,last_seen').order('created_at', { ascending: false }).limit(1000),
+        db().from('orders').select('client_id,status').limit(10000)
+      ]);
+      const cnt = {};
+      for (const o of must(os)) {
+        cnt[o.client_id] ||= { total: 0, done: 0 };
+        cnt[o.client_id].total++;
+        if (o.status === 'done') cnt[o.client_id].done++;
+      }
+      return must(cl).map((x) => ({ ...x, orders: cnt[x.id] || { total: 0, done: 0 } }));
+    }
+    if (b && m === 'PATCH') return must(await db().from('clients').update({ blocked: !!body(req).blocked }).eq('id', b).select('id,blocked').single());
+  }
+
+  // ---------------- Masofa narxlari (yo'nalishlar va nuqtalar) ----------------
+  if (a === 'routes') {
+    if (m === 'GET') return { ...(await refs()), dispatch: await getSetting('dispatch') };
+    if (m === 'PUT') {
+      const p = body(req);
+      for (const r of p.routes || []) {
+        must(await db().from('routes').update({
+          base_price: num(r.base_price, 'Boshlang\'ich narx', { max: 10e6 }),
+          per_km: num(r.per_km, 'Km narxi', { max: 1e6 }),
+          min_price: num(r.min_price, 'Eng kam narx', { max: 10e6 }),
+          active: !!r.active
+        }).eq('id', r.id));
+      }
+      for (const pl of p.places || []) {
+        must(await db().from('places').update({
+          lat: num(pl.lat, 'Kenglik', { min: 37, max: 40 }), lng: num(pl.lng, 'Uzunlik', { min: 64, max: 68 })
+        }).eq('id', pl.id));
+      }
+      if (p.dispatch) {
+        const d = p.dispatch;
+        await setSetting('dispatch', {
+          nearest_count: num(d.nearest_count, 'Haydovchilar soni', { min: 1, max: 50 }),
+          open_after_seconds: num(d.open_after_seconds, 'Kutish vaqti', { min: 0, max: 3600 }),
+          expire_minutes: num(d.expire_minutes, 'Buyurtma muddati', { min: 3, max: 240 }),
+          location_fresh_minutes: num(d.location_fresh_minutes, 'Joylashuv yangiligi', { min: 1, max: 1440 })
+        });
+      }
+      return { ...(await refs()), dispatch: await getSetting('dispatch') };
+    }
+  }
+
+  // ---------------- Abonent taksi ----------------
+  if (a === 'subscription') {
+    if (!b && m === 'GET') {
+      const [settings, payments, drivers] = await Promise.all([
+        getSetting('subscription'),
+        db().from('subscription_payments').select('*, drivers(full_name, car_number)').order('created_at', { ascending: false }).limit(200),
+        db().from('drivers').select('id,full_name,car_number,phone,subscription_until,blocked,status').order('subscription_until', { ascending: true, nullsFirst: true })
+      ]);
+      return { settings, payments: must(payments), drivers: must(drivers), monthStart: dayStartTashkent(29) };
+    }
+    if (!b && m === 'PUT') {
+      const p = body(req);
+      const plans = (p.plans || []).map((x, i) => ({
+        id: String(x.id || 'plan' + i).replace(/[^a-z0-9_]/gi, '').slice(0, 20) || 'plan' + i,
+        name: str(x.name, 'Tarif nomi', { max: 40 }),
+        days: num(x.days, 'Kunlar soni', { min: 1, max: 366 }),
+        price: num(x.price, 'Narx', { max: 10e6 })
+      }));
+      if (!plans.length) throw httpError(400, 'Kamida bitta abonent tarifi bo\'lishi kerak');
+      return setSetting('subscription', { trial_days: num(p.trial_days, 'Sinov kunlari', { max: 60 }), plans });
+    }
+    if (b === 'pay' && m === 'POST') {
+      const p = body(req);
+      const settings = await getSetting('subscription');
+      const plan = settings.plans.find((x) => x.id === p.plan_id);
+      if (!plan) throw httpError(400, 'Tarif topilmadi');
+      const d = must(await db().from('drivers').select('id,subscription_until').eq('id', p.driver_id).maybeSingle());
+      if (!d) throw httpError(404, 'Haydovchi topilmadi');
+      const start = d.subscription_until && new Date(d.subscription_until) > new Date() ? new Date(d.subscription_until) : new Date();
+      const end = new Date(start.getTime() + plan.days * 86400e3);
+      const amount = p.amount !== undefined && p.amount !== '' ? num(p.amount, 'Summa', { max: 10e6 }) : plan.price;
+      must(await db().from('subscription_payments').insert({
+        driver_id: d.id, plan_name: plan.name, amount, days: plan.days, period_from: start.toISOString(), period_to: end.toISOString()
+      }));
+      must(await db().from('drivers').update({ subscription_until: end.toISOString() }).eq('id', d.id));
+      return { subscription_until: end.toISOString() };
+    }
+  }
+
+  // ---------------- Mijoz boti ----------------
+  if (a === 'bot') {
+    const bot = await getSetting('bot');
+    if (!b && m === 'GET') {
+      const general = await getSetting('general');
+      let webhook = null;
+      if (bot.token) webhook = await tg(bot.token, 'getWebhookInfo').catch((e) => ({ error: e.message }));
+      return {
+        connected: !!bot.token, username: bot.username, name: bot.name, connected_at: bot.connected_at,
+        token_hint: bot.token ? bot.token.slice(0, 6) + '…' + bot.token.slice(-4) : null,
+        webhook, general
+      };
+    }
+    if (!b && m === 'PUT') {
+      const token = str(body(req).token, 'Bot tokeni', { min: 20, max: 100 });
+      if (!/^\d+:[\w-]+$/.test(token)) throw httpError(400, 'Token formati noto\'g\'ri. BotFather bergan tokenni to\'liq nusxalang');
+      const info = await tg(token, 'getMe');
+      const base = process.env.PUBLIC_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
+      const secret = crypto.randomBytes(24).toString('hex');
+      await tg(token, 'setWebhook', { url: base.replace(/\/$/, '') + '/api/bot', secret_token: secret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
+      await tg(token, 'setMyCommands', { commands: [{ command: 'start', description: 'Boshlash / asosiy menyu' }] }).catch(() => {});
+      await tg(token, 'setMyDescription', { description: 'm-taxi — Mudin, Koson va Qarshi yo\'nalishlarida taksi. Yo\'nalishni tanlang, lokatsiyangizni yuboring — eng yaqin haydovchi sizga keladi.' }).catch(() => {});
+      await setSetting('bot', { token, secret, username: info.username, name: info.first_name, connected_at: now() });
+      return { ok: true, username: info.username };
+    }
+    if (!b && m === 'DELETE') {
+      if (bot.token) await tg(bot.token, 'deleteWebhook').catch(() => {});
+      await setSetting('bot', {});
+      return { ok: true };
+    }
+    if (b === 'general' && m === 'PUT') {
+      const p = body(req);
+      return setSetting('general', { support_phone: cleanPhone(p.support_phone), support_username: String(p.support_username || '').replace('@', '').trim().slice(0, 40) });
+    }
+    if (b === 'broadcast' && m === 'POST') {
+      if (!bot.token) throw httpError(400, 'Avval bot tokenini ulang');
+      const text = str(body(req).text, 'Xabar matni', { max: 3500 });
+      const clients = must(await db().from('clients').select('id').eq('blocked', false).limit(5000));
+      let sent = 0, failed = 0;
+      for (let i = 0; i < clients.length; i += 25) {
+        const batch = clients.slice(i, i + 25);
+        const res = await Promise.allSettled(batch.map((x) => tg(bot.token, 'sendMessage', { chat_id: x.id, text: '📢 ' + text })));
+        res.forEach((r) => (r.status === 'fulfilled' ? sent++ : failed++));
+        if (i + 25 < clients.length) await new Promise((r) => setTimeout(r, 1100)); // Telegram cheklovi ~30 xabar/soniya
+      }
+      return { sent, failed };
+    }
+  }
+
+  // ---------------- Jonli xarita ----------------
+  if (a === 'map' && m === 'GET') {
+    const [drivers, orders] = await Promise.all([
+      db().from('drivers').select('id,full_name,car_number,car_model,status,lat,lng,location_at').neq('status', 'offline').not('lat', 'is', null),
+      db().from('orders').select('id,status,route_id,pickup_lat,pickup_lng,price,passengers,created_at,driver_id').in('status', OPEN)
+    ]);
+    return { drivers: must(drivers), orders: must(orders) };
+  }
+
+  throw httpError(404, 'Topilmadi');
+});

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>m-taxi — Mudin, Koson va Qarshi yo'nalishlarida taksi</title>
+<meta name="description" content="m-taxi — Mudin va Esaboy qishloqlari uchun taksi xizmati. Telegram bot orqali bir necha soniyada taksi chaqiring.">
+<meta name="theme-color" content="#15171c">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Unbounded:wght@500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/css/base.css">
+<style>
+  .hero { background: var(--ink); color: #fff; position: relative; overflow: hidden; }
+  .hero::before { content: ""; position: absolute; right: -120px; top: -160px; width: 560px; height: 560px; border-radius: 50%; background: radial-gradient(circle, rgba(255,199,44,.32), transparent 65%); }
+  .hero-strip { height: 16px; background: var(--checker); background-size: 16px 16px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+  .nav { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; position: relative; }
+  .nav .logo { color: #fff; }
+  .nav a.link { color: #c9ccd4; text-decoration: none; font-weight: 700; font-size: 14px; padding: 9px 14px; border-radius: 10px; }
+  .nav a.link:hover { background: #22252c; color: #fff; }
+  .hero-in { display: grid; grid-template-columns: 1.15fr 1fr; gap: 40px; align-items: center; padding: 40px 0 80px; position: relative; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; background: #22252c; color: var(--sun); padding: 6px 14px; border-radius: 99px; font-weight: 700; font-size: 13px; }
+  .hero h1 { font-size: clamp(34px, 5.4vw, 60px); line-height: 1.05; margin: 20px 0 18px; font-weight: 700; letter-spacing: -.03em; }
+  .hero h1 em { font-style: normal; color: var(--sun); }
+  .hero p.lead { font-size: 18px; color: #b7bac3; max-width: 520px; margin: 0 0 30px; }
+  .tg-btn { display: inline-flex; align-items: center; gap: 12px; background: var(--sun); color: var(--ink); text-decoration: none; font-weight: 800; font-size: 17px; padding: 17px 26px; border-radius: 16px; box-shadow: 0 4px 0 var(--sun-2); transition: transform .1s; }
+  .tg-btn:hover { transform: translateY(-2px); }
+  .tg-btn svg { width: 24px; height: 24px; }
+  .hero-note { color: #8d919c; font-size: 13px; margin-top: 14px; }
+
+  .phone { background: #fff; color: var(--ink); border-radius: 28px; padding: 18px; box-shadow: 0 30px 80px rgba(0,0,0,.45); max-width: 360px; margin-left: auto; transform: rotate(2deg); }
+  .phone-head { display: flex; align-items: center; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--line-2); }
+  .phone-head .ava { width: 38px; height: 38px; border-radius: 50%; background: var(--sun); display: grid; place-items: center; font-family: var(--display); font-weight: 700; }
+  .bubble { background: var(--bg); border-radius: 16px 16px 16px 4px; padding: 11px 14px; font-size: 14px; margin-top: 12px; }
+  .bubble.me { background: var(--sun-soft); border-radius: 16px 16px 4px 16px; margin-left: 40px; }
+  .kb { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 12px; }
+  .kb span { background: var(--line-2); border-radius: 10px; padding: 9px 6px; text-align: center; font-size: 12.5px; font-weight: 700; }
+  .kb span.full { grid-column: 1 / -1; }
+
+  section { padding: 76px 0; }
+  .sec-head { max-width: 640px; margin-bottom: 36px; }
+  .sec-head h2 { font-size: clamp(26px, 3.4vw, 38px); letter-spacing: -.02em; }
+  .sec-head p { color: var(--ink-2); font-size: 16px; margin: 12px 0 0; }
+  .routes { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
+  .route-card { background: #fff; border-radius: var(--r-lg); padding: 22px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 14px; position: relative; overflow: hidden; }
+  .route-card .from-to { display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 600; font-size: 19px; }
+  .route-card .from-to .arrow { color: var(--sun-2); }
+  .route-card .price { font-family: var(--display); font-size: 26px; font-weight: 700; letter-spacing: -.02em; }
+  .route-card .price small { font-family: var(--font); font-size: 14px; color: var(--ink-3); font-weight: 600; letter-spacing: 0; }
+  .route-card .meta { color: var(--ink-3); font-size: 13.5px; font-weight: 600; }
+  .route-card.local { background: var(--ink); color: #fff; }
+  .route-card.local .meta, .route-card.local .price small { color: #8d919c; }
+  .steps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .step { background: #fff; border-radius: var(--r-lg); padding: 26px; box-shadow: var(--shadow); }
+  .step .n { width: 44px; height: 44px; border-radius: 14px; background: var(--sun); display: grid; place-items: center; font-family: var(--display); font-weight: 700; font-size: 18px; margin-bottom: 18px; }
+  .step h3 { font-size: 18px; margin-bottom: 8px; }
+  .step p { margin: 0; color: var(--ink-2); }
+  .driver-cta { background: var(--sun); border-radius: 32px; padding: 44px; display: grid; grid-template-columns: 1.3fr 1fr; gap: 30px; align-items: center; position: relative; overflow: hidden; }
+  .driver-cta::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 26px; background: var(--checker); background-size: 13px 13px; }
+  .driver-cta h2 { font-size: clamp(24px, 3vw, 34px); }
+  .driver-cta p { font-size: 16px; color: #4a3a0c; margin: 12px 0 0; }
+  .driver-cta ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; font-weight: 700; }
+  .driver-cta li { display: flex; gap: 10px; align-items: center; }
+  footer { background: var(--ink); color: #8d919c; padding: 32px 0; font-size: 14px; }
+  footer .row { justify-content: space-between; flex-wrap: wrap; gap: 14px; }
+  footer .logo { color: #fff; }
+  footer a { color: #c9ccd4; text-decoration: none; }
+  @media (max-width: 860px) {
+    .hero-in { grid-template-columns: 1fr; padding: 20px 0 56px; }
+    .phone { margin: 10px auto 0; transform: none; }
+    .steps-grid { grid-template-columns: 1fr; }
+    .driver-cta { grid-template-columns: 1fr; padding: 30px 26px 30px; }
+    section { padding: 56px 0; }
+    .nav a.link.hide-m { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <nav class="nav"><span id="logo"></span><div class="row"><a class="link hide-m" href="#yonalishlar">Yo'nalishlar</a><a class="link" href="/driver">Haydovchilar uchun</a></div></nav>
+    <div class="hero-in">
+      <div>
+        <span class="eyebrow">📍 Koson tumani · Mudin–Esaboy</span>
+        <h1>Qishlog'ingiz taksisi —<br><em>bir tugmada</em></h1>
+        <p class="lead">Telegram botga kiring, yo'nalishni tanlang va joylashuvingizni yuboring. Sizga eng yaqin haydovchi bir necha daqiqada yetib keladi.</p>
+        <a class="tg-btn" id="tgBtn" href="#" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+          Telegramda taksi chaqirish</a>
+        <div class="hero-note" id="botNote">Ro'yxatdan o'tish 30 soniya: telefon raqam, ism va joylashuv.</div>
+      </div>
+      <div class="phone" aria-hidden="true">
+        <div class="phone-head"><div class="ava">m</div><div><b>m-taxi</b><div class="tiny faint">bot</div></div></div>
+        <div class="bubble">🚕 <b>Mudin → Qarshi</b><br>💰 Taxminiy narx: <b id="demoPrice">~45 000 so'm</b><br>👥 Yo'lovchilar: 2</div>
+        <div class="bubble me">📍 Joylashuv yuborildi</div>
+        <div class="bubble">🚕 <b>Haydovchi topildi!</b><br>👤 Aziz · ⭐ 4.9<br>🚗 Cobalt, oq — <b>70 A 123 BC</b><br>⏱ 4 daqiqada yetib keladi</div>
+        <div class="kb"><span class="full">🏘 Mudin ichida</span><span>🚕 Mudin → Qarshi</span><span>🚕 Qarshi → Mudin</span><span>🚕 Mudin → Koson</span><span>🚕 Koson → Mudin</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="hero-strip"></div>
+</header>
+
+<section id="yonalishlar">
+  <div class="wrap">
+    <div class="sec-head"><h2>Yo'nalishlar va narxlar</h2><p>Narx masofaga qarab avtomatik hisoblanadi va buyurtma berishdan oldin ko'rsatiladi. To'lov — naqd, haydovchiga.</p></div>
+    <div class="routes" id="routes"><div class="loading"><div class="spinner"></div></div></div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="wrap">
+    <div class="sec-head"><h2>Qanday ishlaydi?</h2></div>
+    <div class="steps-grid">
+      <div class="step"><div class="n">1</div><h3>Botga kiring</h3><p>Telefon raqamingiz, ism-familiyangiz va yashash joyingizni bir marta kiritasiz.</p></div>
+      <div class="step"><div class="n">2</div><h3>Yo'nalishni tanlang</h3><p>Qishloq ichida yoki Qarshi, Koson tomonga. Yo'lovchilar sonini belgilab, «Haydovchi qidirish»ni bosing.</p></div>
+      <div class="step"><div class="n">3</div><h3>Joylashuvni yuboring</h3><p>Buyurtma eng yaqin haydovchilarga boradi. Haydovchi, mashina va raqami botda chiqadi.</p></div>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="wrap">
+    <div class="driver-cta">
+      <div><h2>Haydovchimisiz?</h2><p>m-taxi parkiga qo'shiling: buyurtmalar telefoningizga keladi, komissiya yo'q — faqat abonent to'lovi.</p>
+        <a class="btn dark lg" href="/driver" style="margin-top:22px">Haydovchi kabinetiga kirish</a></div>
+      <ul><li>✅ Eng yaqin mijozlar sizga birinchi</li><li>✅ Navigatorda yo'l bir tugmada</li><li>✅ Kunlik daromad va reyting</li><li>✅ Login va parolni dispetcher beradi</li></ul>
+    </div>
+  </div>
+</section>
+
+<footer><div class="wrap"><div class="row"><span id="logo2"></span><span id="contact">Qashqadaryo viloyati, Koson tumani, Mudin</span></div></div></footer>
+
+<script src="/assets/js/common.js"></script>
+<script>
+  $('#logo').innerHTML = logoHTML();
+  $('#logo2').innerHTML = logoHTML();
+  getConfig().then((c) => {
+    if (c.bot) { $('#tgBtn').href = 'https://t.me/' + encodeURIComponent(c.bot); $('#botNote').textContent = '@' + c.bot + ' · ro\'yxatdan o\'tish 30 soniya'; }
+    else { $('#tgBtn').removeAttribute('target'); $('#tgBtn').onclick = (e) => { e.preventDefault(); toast('Bot tez orada ishga tushadi', 'err'); }; }
+    if (c.support && c.support.support_phone) $('#contact').innerHTML = 'Dispetcher: <a href="tel:+998' + esc(c.support.support_phone) + '">' + fmtPhone(c.support.support_phone) + '</a>';
+    const routes = c.routes || [];
+    const qm = routes.find((r) => r.id === 'mudin_qarshi');
+    if (qm) $('#demoPrice').textContent = '~' + som(qm.from_price);
+    $('#routes').innerHTML = routes.length ? routes.map((r) => {
+      const local = r.from_place === r.to_place;
+      const [a, b] = r.name.split('→').map((s) => s.trim());
+      return `<div class="route-card ${local ? 'local' : ''}">
+        <div class="from-to">${local ? '🏘 ' + esc(r.name) : `${esc(a)} <span class="arrow">→</span> ${esc(b)}`}</div>
+        <div class="price">${num(r.from_price)} <small>so'mdan</small></div>
+        <div class="meta">${local ? 'Qishloq ichidagi har qanday manzilga' : `~${r.km} km · narx turgan joyingizga qarab`}</div></div>`;
+    }).join('') : '<div class="muted">Yo\'nalishlar tez orada e\'lon qilinadi.</div>';
+  });
+</script>
+</body>
+</html>
