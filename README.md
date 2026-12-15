@@ -4,35 +4,42 @@ Qashqadaryo viloyati, Koson tumani **Mudin–Esaboy** qishloqlari aholisi uchun 
 
 | Qism | Kim uchun | Manzil |
 |---|---|---|
-| **Mijoz boti** | Qishloq aholisi | Telegram bot (token admin paneldan ulanadi) |
+| **Mijoz ilovasi** | Qishloq aholisi | Telegram bot ichidagi Mini App (`https://<sayt>/app/`) |
 | **Haydovchi sayti** | Taksi haydovchilari | `https://<sayt>/driver` |
 | **Admin sayti** | Dispetcher / park egasi | `https://<sayt>/admin` |
 | Bosh sahifa | Hamma | `https://<sayt>/` |
 
 **Yo'nalishlar:** Mudin ichida · Mudin → Qarshi · Qarshi → Mudin · Mudin → Koson · Koson → Mudin
 
-**Texnologiyalar:** GitHub → Vercel (sayt + serverless API) · Supabase (Postgres) · Telegram Bot API (webhook) · Yandex Maps JS API 2.1
+**Texnologiyalar:** GitHub → Vercel (sayt + serverless API) · Supabase (Postgres) · Telegram Bot API (webhook) · Telegram Mini App · Yandex Maps JS API v3 (3D, marshrut)
 
 ---
 
 ## Qanday ishlaydi
 
-1. **Mijoz** botga kiradi → telefon raqamini (tugma orqali), ism-familiyasini va lokatsiyasini yuboradi.
-2. Yo'nalishni tanlaydi → taxminiy narx ko'rinadi → yo'lovchilar sonini belgilaydi → **«Haydovchi qidirish»**.
-3. Bot turgan joyini **yana** so'raydi. "Mudin ichida" bo'lsa, manzilni ham so'raydi (ixtiyoriy).
-4. Narx masofaga qarab hisoblanadi, buyurtma **eng yaqin N ta** liniyadagi haydovchiga yuboriladi (N — admin sozlamasi).
-   Agar belgilangan vaqtda (standart 60 soniya) hech kim qabul qilmasa, buyurtma shu yo'nalishdagi **barcha** haydovchilarga ko'rinadi.
-5. **Haydovchi** saytida ovozli signal bilan taklif chiqadi → «Qabul qilish» → mijozga haydovchi, mashina, raqam va joylashuv boradi.
-6. Haydovchi: *Yetib keldim* → *Safarni boshlash* → *Yakunlash*. Har bosqichda mijozga xabar boradi, oxirida mijoz 1–5 yulduz bilan baholaydi.
-7. Haydovchi topilmasa (standart 20 daqiqa), buyurtma yopiladi va mijozga xabar beriladi.
+1. **Mijoz** botda «🚕 Taksi chaqirish» tugmasini bosadi — Yandex Go'ga o'xshash **Mini App** ochiladi.
+   Birinchi marta ism-familiya, telefon kiritadi va xaritada **uyini belgilaydi**.
+2. Uy belgisi 🏠 barcha haydovchilar va admin xaritasida mijoz ismi bilan ko'rinadi. Mijozlar faqat **o'z uyini** ko'radi.
+3. Mijoz chiqish joyini (uyim / turgan joyim / xaritadagi pin) va manzilni (xaritadan, bekatlar ro'yxatidan yoki pastdagi yo'nalish kartochkasidan) tanlaydi.
+   Marshrut chizig'i va narx darhol ko'rinadi → **«Haydovchi qidirish»**.
+4. Signal mijozdan **radius** ichidagi (standart 8 km) barcha bo'sh haydovchilarga boradi; radiusda hech kim bo'lmasa — eng yaqin N tasiga.
+   Belgilangan vaqtdan keyin (standart 60 soniya) buyurtma shu yo'nalishdagi **barcha** haydovchilarga ko'rinadi.
+5. **Haydovchi** saytida to'liq ekranli ovozli signal (xarita, manzil, narx) chiqadi → «Qabul qilish».
+   Boshqa haydovchilarga «#ID buyurtmani *Ism (raqam)* qabul qildi» degan xabar chiqadi.
+6. Mijoz ilovasida haydovchi, mashina, raqam, **yetib kelish vaqti** ko'rinadi, xaritada haydovchi jonli harakatlanadi va marshrut chiziladi.
+7. Haydovchi: *Yetib keldim* → *Safarni boshlash* → *Yakunlash*. Mijoz ilovada (va botda) 1–5 yulduz bilan baholaydi.
+8. Haydovchi topilmasa (standart 20 daqiqa), buyurtma yopiladi va mijozga xabar beriladi.
+
+Barcha xaritalarda **3D** tugmasi (qiya ko'rinish) va Yandex marshrut tuzish bor.
 
 ### Admin bo'limlari
 - **Boshqaruv paneli** — liniyadagi haydovchilar, bugungi buyurtmalar va aylanma, 7 kunlik grafik, faol buyurtmalar
-- **Jonli xarita** — haydovchilar va kutayotgan mijozlar (Yandex xarita, faqat Qashqadaryo hududi)
+- **Jonli xarita** — haydovchilar, kutayotgan buyurtmalar, mijozlar uylari, bekatlar (qatlamlarni yoqish/o'chirish, 3D)
+- **Bekatlar va manzillar** — xaritani bosib bekat, bozor, shifoxona va h.k. qo'shish (Koson, Qarshi bekatlari). Ular barcha haydovchi va mijoz xaritasida ko'rinadi, mijozlar ularni manzil sifatida tanlaydi
 - **Taksilar** — haydovchi qo'shish (login + parol beriladi), tahrirlash, bloklash, parolni almashtirish
 - **Buyurtmalar** — filtr, bekor qilish (mijozga xabar boradi)
-- **Mijozlar** — bot foydalanuvchilari, bloklash
-- **Mijoz boti** — bot tokenini ulash (webhook avtomatik), dispetcher kontaktlari, barcha mijozlarga xabar yuborish
+- **Mijozlar** — ilova foydalanuvchilari, uy manzili, bloklash
+- **Mijoz boti** — bot tokenini ulash (webhook va Mini App menyu tugmasi avtomatik), dispetcher kontaktlari, barcha mijozlarga xabar yuborish
 - **Masofa narxlari** — har yo'nalish uchun boshlang'ich narx, 1 km narxi, eng kam narx; narx kalkulyatori; markaz nuqtalari; tarqatish sozlamalari
 - **Abonent taksi** — haydovchilar to'laydigan abonent tariflari (kunlik/haftalik/oylik), to'lov qabul qilish, muddati tugaganlar. Muddati tugagan haydovchi liniyaga chiqa olmaydi. Yangi haydovchiga sinov muddati beriladi.
 
@@ -40,7 +47,7 @@ Qashqadaryo viloyati, Koson tumani **Mudin–Esaboy** qishloqlari aholisi uchun 
 ```
 narx = max(eng_kam_narx, yaxlitlash_1000(boshlang'ich + 1km_narxi × masofa))
 ```
-- Shaharlararo: masofa = mijoz turgan joydan manzil markazigacha (to'g'ri chiziq × 1.25 yo'l koeffitsienti)
+- Shaharlararo: masofa = chiqish joyidan tanlangan manzilgacha (manzil tanlanmasa — shahar markazigacha) (to'g'ri chiziq × 1.25 yo'l koeffitsienti)
 - Mudin ichida: masofa = mijozdan ko'rsatgan manzilgacha; manzil yuborilmasa — eng kam narx
 
 ---
@@ -73,7 +80,8 @@ narx = max(eng_kam_narx, yaxlitlash_1000(boshlang'ich + 1km_narxi × masofa))
 
 ### 3. Telegram bot
 1. Telegram'da [@BotFather](https://t.me/BotFather) → `/newbot` → nom va username bering
-2. Admin sayti → **Mijoz boti** → tokenni qo'ying → **Ulash**. Webhook avtomatik o'rnatiladi.
+2. Admin sayti → **Mijoz boti** → tokenni qo'ying → **Ulash**. Webhook va bot menyusidagi **Mini App** tugmasi avtomatik o'rnatiladi.
+   Sayt manzili o'zgarsa, shu bo'limdagi **«Qayta sozlash»** tugmasini bosing.
 3. Shu bo'limda dispetcher telefonini kiriting (mijozga «☎️ Aloqa» tugmasida ko'rinadi).
 
 ### 4. Yandex xarita kaliti
@@ -96,12 +104,14 @@ api/
   admin.js        admin sayti API (/api/admin/*)
   driver.js       haydovchi sayti API (/api/driver/*)
   bot.js          Telegram webhook (/api/bot)
+  app.js          mijoz Mini App API (/api/app/*, Telegram initData bilan)
   config.js       ochiq sozlamalar (xarita kaliti, yo'nalishlar)
   _lib/           umumiy kod: baza, avtorizatsiya, narx, dispetcherlik, Telegram
 public/
   index.html      bosh sahifa
   admin/          admin sayti
   driver/         haydovchi sayti (PWA)
+  app/            mijoz Telegram Mini App
   assets/         dizayn (CSS), skriptlar, ikonkalar
 supabase/
   schema.sql      baza sxemasi + boshlang'ich ma'lumotlar

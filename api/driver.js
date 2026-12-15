@@ -2,7 +2,7 @@
 const { db, must, httpError, getSetting } = require('./_lib/db');
 const { sign, requireRole, checkPassword } = require('./_lib/auth');
 const { dayStartTashkent, handler, pathParts, body, roadKm, num, inRegion } = require('./_lib/util');
-const { ACTIVE, refs, expireStale, notifyClient, dispatchOrder } = require('./_lib/orders');
+const { ACTIVE, refs, activePoints, expireStale, notifyClient, dispatchOrder } = require('./_lib/orders');
 
 const now = () => new Date().toISOString();
 const PUBLIC = 'id,full_name,phone,login,car_model,car_color,car_number,seats,status,route_ids,lat,lng,location_at,subscription_until,blocked,rating,trips';
@@ -16,7 +16,7 @@ async function me(id) {
 }
 
 async function currentOrder(driverId) {
-  return must(await db().from('orders').select('*, clients(full_name, phone, username)')
+  return must(await db().from('orders').select('*, clients(full_name, phone, username, home_lat, home_lng, home_note)')
     .eq('driver_id', driverId).in('status', ACTIVE).order('accepted_at', { ascending: false }).limit(1).maybeSingle());
 }
 
@@ -25,25 +25,50 @@ async function offersFor(d) {
   const cfg = await getSetting('dispatch');
   const since = new Date(Date.now() - cfg.expire_minutes * 60000).toISOString();
   const [orders, mine] = await Promise.all([
-    db().from('orders').select('*, clients(full_name)').eq('status', 'searching').in('route_id', d.route_ids).gt('created_at', since).order('created_at'),
-    db().from('order_offers').select('order_id, rejected').eq('driver_id', d.id)
+    db().from('orders').select('*, clients(full_name, home_lat, home_lng, home_note)').eq('status', 'searching').in('route_id', d.route_ids).gt('created_at', since).order('created_at'),
+    db().from('order_offers').select('order_id, rejected').eq('driver_id', d.id).gt('created_at', since)
   ]);
   const offers = new Map(must(mine).map((o) => [String(o.order_id), o]));
   const openAfter = cfg.open_after_seconds * 1000;
-  return must(orders)
-    .filter((o) => {
-      const off = offers.get(String(o.id));
-      if (off?.rejected) return false;
-      // Avval faqat eng yaqin haydovchilarga, belgilangan vaqtdan so'ng hammaga ko'rinadi
-      return off || Date.now() - new Date(o.created_at).getTime() > openAfter;
-    })
-    .map((o) => ({
+  const list = must(orders).filter((o) => {
+    const off = offers.get(String(o.id));
+    if (off?.rejected) return false;
+    // Avval faqat radiusdagi haydovchilarga, belgilangan vaqtdan so'ng hammaga ko'rinadi
+    return off || Date.now() - new Date(o.created_at).getTime() > openAfter;
+  });
+  // Keyinroq hammaga ochilgan buyurtmalarni ham "taklif" sifatida yozib qo'yamiz —
+  // boshqa haydovchi qabul qilsa, bu haydovchi ham xabar oladi
+  const missing = list.filter((o) => !offers.has(String(o.id)));
+  if (missing.length) {
+    await db().from('order_offers').upsert(
+      missing.map((o) => ({ order_id: o.id, driver_id: d.id, distance_km: d.lat ? Math.round(roadKm(d, { lat: o.pickup_lat, lng: o.pickup_lng }) * 10) / 10 : null })),
+      { onConflict: 'order_id,driver_id', ignoreDuplicates: true }
+    );
+  }
+  return list.map((o) => {
+    const c = o.clients || {};
+    const atHome = c.home_lat != null && roadKm({ lat: c.home_lat, lng: c.home_lng }, { lat: o.pickup_lat, lng: o.pickup_lng }) < 0.15;
+    return {
       ...o,
-      client_name: o.clients?.full_name || 'Mijoz',
       clients: undefined,
+      client_name: c.full_name || 'Mijoz',
+      client_home: c.home_lat != null ? { lat: c.home_lat, lng: c.home_lng, note: c.home_note } : null,
+      at_home: atHome,
       to_client_km: d.lat ? Math.round(roadKm(d, { lat: o.pickup_lat, lng: o.pickup_lng }) * 10) / 10 : null
-    }))
-    .sort((a, b) => (a.to_client_km ?? 999) - (b.to_client_km ?? 999));
+    };
+  }).sort((a, b) => (a.to_client_km ?? 999) - (b.to_client_km ?? 999));
+}
+
+// Shu haydovchiga taklif qilingan, lekin boshqa haydovchi qabul qilgan buyurtmalar (so'nggi 3 daqiqa)
+async function takenByOthers(d) {
+  const since = new Date(Date.now() - 3 * 60000).toISOString();
+  const rows = must(await db().from('order_offers')
+    .select('order_id, orders!inner(id, status, route_id, driver_id, accepted_at, drivers!orders_driver_id_fkey(full_name, car_number))')
+    .eq('driver_id', d.id).gt('orders.accepted_at', since));
+  return rows
+    .map((r) => r.orders)
+    .filter((o) => o && o.driver_id && o.driver_id !== d.id)
+    .map((o) => ({ id: o.id, route_id: o.route_id, at: o.accepted_at, driver: o.drivers?.full_name || '', car_number: o.drivers?.car_number || '' }));
 }
 
 async function todayStats(driverId) {
@@ -77,13 +102,13 @@ module.exports = handler(async (req) => {
   // Asosiy holat: profil, joriy buyurtma, takliflar (har 5 soniyada so'raladi)
   if (a === 'poll' && m === 'GET') {
     await expireStale();
-    const [current, offers, today, { routes }, general] = await Promise.all([
-      currentOrder(d.id), offersFor(d), todayStats(d.id), refs(), getSetting('general')
+    const [current, offers, today, { routes }, general, taken] = await Promise.all([
+      currentOrder(d.id), offersFor(d), todayStats(d.id), refs(), getSetting('general'), takenByOthers(d)
     ]);
     if (current) {
       current.client = current.clients; delete current.clients;
     }
-    return { driver: d, current, offers, today, routes: routes.filter((r) => r.active), support: general, serverTime: now() };
+    return { driver: d, current, offers, taken, today, routes: routes.filter((r) => r.active), support: general, serverTime: now() };
   }
 
   if (a === 'status' && m === 'POST') {
@@ -101,6 +126,18 @@ module.exports = handler(async (req) => {
     if (!inRegion(lat, lng)) return { ok: true, outside: true };
     must(await db().from('drivers').update({ lat, lng, location_at: now() }).eq('id', d.id));
     return { ok: true };
+  }
+
+  // Xarita: mijozlarning uylari, bekatlar va manzillar
+  if (a === 'mapdata' && m === 'GET') {
+    const [homes, points, { places }] = await Promise.all([
+      db().from('clients').select('id, full_name, home_lat, home_lng, home_note').not('home_lat', 'is', null).eq('blocked', false).limit(10000),
+      activePoints(), refs()
+    ]);
+    return {
+      homes: must(homes).map((h) => ({ id: h.id, name: h.full_name || 'Mijoz', lat: h.home_lat, lng: h.home_lng, note: h.home_note })),
+      points, places
+    };
   }
 
   if (a === 'routes' && m === 'PUT') {

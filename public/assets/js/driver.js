@@ -1,7 +1,12 @@
 // m-taxi — haydovchi kabineti
 const TOKEN = 'mtaxi_driver';
 const api = makeApi('/api/driver/', TOKEN, () => { stopAll(); renderLogin(); });
-const S = { data: null, tab: 'home', sig: '', seen: new Set(), gps: 'wait', lastSent: null, watchId: null, poll: null, trip: null, wake: null, audio: null, busy: false };
+const S = {
+  data: null, tab: 'home', sig: '', seen: new Set(), takenSeen: null, gps: 'wait', me: null, lastSent: null, watchId: null,
+  poll: null, trip: null, wake: null, audio: null, busy: false,
+  dmap: null, dlayers: { homes: [], points: [], offers: [], me: null, order: [] }, mapData: null, mapDataAt: 0,
+  alert: null, ring: null
+};
 
 // ====================== Kirish ======================
 function renderLogin() {
@@ -39,6 +44,8 @@ function stopAll() {
   clearInterval(S.poll);
   if (S.watchId != null) navigator.geolocation.clearWatch(S.watchId);
   S.watchId = null; S.data = null;
+  closeSignal();
+  destroyTripMap(); destroyDriverMap();
   releaseWake();
 }
 
@@ -46,11 +53,20 @@ async function refresh() {
   if (S.busy) return;
   try {
     const d = await api('poll');
+    const first = !S.data;
     const fresh = d.offers.filter((o) => !S.seen.has(o.id));
-    if (S.data && fresh.length) { beep(); navigator.vibrate?.([200, 100, 200]); toast(`🔔 Yangi buyurtma: ${som(fresh[0].price)}`); }
     d.offers.forEach((o) => S.seen.add(o.id));
+    // Boshqa haydovchi qabul qilgan buyurtmalar haqida xabar
+    if (!S.takenSeen) S.takenSeen = new Set(d.taken.map((t) => t.id));
+    for (const t of d.taken) {
+      if (S.takenSeen.has(t.id)) continue;
+      S.takenSeen.add(t.id);
+      toast(`🚕 #${t.id} buyurtmani ${t.driver} (${t.car_number}) qabul qildi`, 'info');
+    }
     S.data = d;
     S.newIds = new Set(fresh.map((o) => o.id));
+    if (S.alert && !d.offers.some((o) => o.id === S.alert.id)) closeSignal();
+    if (!first && fresh.length && !d.current) openSignal(fresh[0]);
     d.driver.status === 'offline' ? releaseWake() : keepAwake();
     render();
   } catch (e) {
@@ -61,80 +77,158 @@ async function refresh() {
 // ====================== GPS ======================
 function startGps() {
   if (!navigator.geolocation) { S.gps = 'bad'; return; }
-  S.watchId = navigator.geolocation.watchPosition(onPos, () => { S.gps = 'bad'; render(true); }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+  S.watchId = navigator.geolocation.watchPosition(onPos, () => { S.gps = 'bad'; render(true); }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
 }
 async function onPos(p) {
   const pt = { lat: p.coords.latitude, lng: p.coords.longitude };
   const wasOk = S.gps === 'ok';
-  S.gps = 'ok';
+  S.gps = 'ok'; S.me = pt;
   if (!wasOk) render(true);
-  if (S.trip?.me) S.trip.me.geometry.setCoordinates([pt.lat, pt.lng]);
+  S.trip?.me?.set(pt);
+  S.dlayers.me?.set(pt);
+  // Buyurtmada bo'lsa joylashuv tez-tez yuboriladi (mijoz xaritada kuzatib turadi)
+  const busy = S.data?.driver.status === 'busy';
   const L = S.lastSent;
-  const moved = L ? straight(L, pt) : Infinity;
-  if (!L || Date.now() - L.t > 30000 || moved > 0.08) {
+  const moved = L ? YM.km(L, pt) : Infinity;
+  if (!L || Date.now() - L.t > (busy ? 8000 : 30000) || moved > (busy ? 0.03 : 0.08)) {
     S.lastSent = { ...pt, t: Date.now() };
     api('location', 'POST', pt).catch(() => {});
   }
-}
-function straight(a, b) {
-  const R = 6371, rad = (x) => (x * Math.PI) / 180;
-  const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
 }
 
 // Ekran o'chib qolmasligi (liniyada bo'lganda)
 async function keepAwake() { try { if (!S.wake && navigator.wakeLock) { S.wake = await navigator.wakeLock.request('screen'); S.wake.onrelease = () => (S.wake = null); } } catch {} }
 function releaseWake() { try { S.wake?.release(); } catch {} S.wake = null; }
 
-function beep() {
+function beep(loud) {
   try {
     S.audio ||= new (window.AudioContext || window.webkitAudioContext)();
     const ctx = S.audio, t = ctx.currentTime;
-    [0, 0.22].forEach((dt) => {
+    (loud ? [0, 0.18, 0.36] : [0, 0.22]).forEach((dt, i) => {
       const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = 'sine'; o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
-      g.gain.setValueAtTime(0.0001, t + dt); g.gain.exponentialRampToValueAtTime(0.4, t + dt + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.18);
-      o.start(t + dt); o.stop(t + dt + 0.2);
+      o.type = loud ? 'square' : 'sine'; o.frequency.value = loud ? (i % 2 ? 1175 : 880) : 880; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.0001, t + dt); g.gain.exponentialRampToValueAtTime(loud ? 0.25 : 0.4, t + dt + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.16);
+      o.start(t + dt); o.stop(t + dt + 0.18);
     });
   } catch {}
 }
 
+// ====================== Yangi buyurtma signali ======================
+function openSignal(o) {
+  closeSignal();
+  S.alert = o;
+  const el = document.createElement('div');
+  el.className = 'signal';
+  el.innerHTML = `<div class="signal-card">
+      <div class="signal-head"><span class="bell">🔔</span><div><div class="tiny">YANGI BUYURTMA · #${o.id}</div><b>${esc(routeName(o.route_id))}</b></div><button class="xb" data-x>${icon('x')}</button></div>
+      <div class="signal-map" id="sigMap"></div>
+      <div class="signal-price">${num(o.price)} <small>so'm</small></div>
+      <div class="offer-meta">
+        <span>${icon('pin')}${o.to_client_km != null ? `Sizdan ${o.to_client_km} km` : 'Masofa noma\'lum'}</span>
+        <span>${icon('users')}${o.passengers} kishi</span>
+        ${Number(o.distance_km) ? `<span>${icon('route')}${o.distance_km} km yo'l</span>` : ''}
+      </div>
+      <div class="signal-addr">
+        <div><i class="a"></i><span><small>Qayerdan</small><b>${esc(o.pickup_name || 'Xaritadagi nuqta')}${o.at_home ? ' <em class="home-tag">🏠 uyidan</em>' : ''}</b>${o.at_home && o.client_home?.note ? `<small>Mo'ljal: ${esc(o.client_home.note)}</small>` : ''}</span></div>
+        <div><i class="b"></i><span><small>Qayerga</small><b>${esc(o.dest_name || placeName(o.route_id))}</b></span></div>
+      </div>
+      ${o.comment ? `<div class="signal-note">💬 ${esc(o.comment)}</div>` : ''}
+      <div class="offer-actions"><button class="btn" data-skip>O'tkazish</button><button class="btn primary lg" data-take>${icon('check')} Qabul qilish</button></div>
+    </div>`;
+  document.body.appendChild(el);
+  S.alertEl = el;
+  $('[data-x]', el).onclick = () => closeSignal();
+  $('[data-skip]', el).onclick = () => { const id = o.id; closeSignal(); act(() => api(`orders/${id}/reject`, 'POST')); };
+  $('[data-take]', el).onclick = () => { const id = o.id; closeSignal(); act(async () => { await api(`orders/${id}/accept`, 'POST'); toast('Buyurtma qabul qilindi! Mijozga xabar yuborildi'); S.tab = 'home'; }); };
+  navigator.vibrate?.([300, 120, 300, 120, 300]);
+  let n = 0;
+  beep(true);
+  S.ring = setInterval(() => { if (++n > 10) return clearInterval(S.ring); beep(true); navigator.vibrate?.([200]); }, 1500);
+  // Kichik xarita: mijoz joyi, uyi va siz
+  YM.create($('#sigMap', el), { center: { lat: o.pickup_lat, lng: o.pickup_lng }, zoom: 15, controls: [] }).then((m) => {
+    if (!m || S.alertEl !== el) { m?.destroy(); return; }
+    S.alertMap = m;
+    const pick = { lat: o.pickup_lat, lng: o.pickup_lng };
+    m.marker(pick, { html: YM.MK.pickup(o.client_name), anchor: 'bottom', z: 5 });
+    if (o.client_home && !o.at_home) m.marker(o.client_home, { html: YM.MK.home(o.client_name), z: 3 });
+    if (S.me) m.marker(S.me, { html: YM.MK.car(), z: 4 });
+    m.fit([pick, S.me].filter(Boolean), { maxZoom: 16, duration: 0 });
+  });
+}
+function closeSignal() {
+  clearInterval(S.ring); S.ring = null;
+  S.alertMap?.destroy(); S.alertMap = null;
+  S.alertEl?.remove(); S.alertEl = null; S.alert = null;
+}
+
 // ====================== Chizish ======================
 const routeName = (id) => S.data?.routes.find((r) => r.id === id)?.name || id;
+const placeName = (routeId) => {
+  const r = S.data?.routes.find((x) => x.id === routeId);
+  if (!r) return '—';
+  return r.from_place === r.to_place ? 'Qishloq ichida' : (r.name.split('→')[1] || '').trim() || r.to_place;
+};
 const STAGES = { accepted: 1, arrived: 2, ontrip: 3 };
 const NEXT = { accepted: ['arrived', 'Yetib keldim', 'primary'], arrived: ['start', 'Safarni boshlash', 'dark'], ontrip: ['finish', 'Safarni yakunlash', 'green'] };
+
+async function act(fn) {
+  if (S.busy) return;
+  S.busy = true;
+  try { await fn(); } catch (e) { toast(e.message, 'err'); }
+  S.busy = false;
+  await refresh();
+}
+
+function tabbar(d) {
+  const t = (id, ic, label, extra = '') => `<button class="tab ${S.tab === id ? 'on' : ''}" data-tab="${id}">${icon(ic)}${label}${extra}</button>`;
+  return `<nav class="tabbar"><div class="tabbar-in">
+    ${t('home', 'home', 'Asosiy', d.offers.length && !d.current ? `<span class="dot">${d.offers.length}</span>` : '')}
+    ${t('map', 'map', 'Xarita')}
+    ${t('history', 'history', 'Tarix')}
+    ${t('profile', 'user', 'Profil')}
+  </div></nav>`;
+}
+function bindTabs() {
+  $$('[data-tab]').forEach((b) => (b.onclick = () => { if (S.tab === b.dataset.tab) return; S.tab = b.dataset.tab; render(true); window.scrollTo(0, 0); }));
+}
 
 function render(force) {
   const d = S.data;
   if (!d) return;
+  if (S.tab === 'map') {
+    destroyTripMap();
+    if (!force && S.dmap && $('#dMap')) return updateDriverMap();
+    destroyDriverMap();
+    $('#app').innerHTML = `<div class="dmap-wrap"><div class="dmap" id="dMap"></div>
+      <div class="dmap-top">${gpsChip()}<span class="chip-s">🏠 <b id="cHomes">…</b> uy</span><span class="chip-s">🚏 <b id="cPoints">…</b> bekat</span></div></div>${tabbar(d)}`;
+    bindTabs();
+    mountDriverMap();
+    return;
+  }
+  destroyDriverMap();
   const sig = JSON.stringify([S.tab, S.gps, d.driver.status, d.driver.route_ids, d.driver.subscription_until, d.driver.rating, d.today, d.current && [d.current.id, d.current.status], d.offers.map((o) => [o.id, o.to_client_km])]);
   if (!force && sig === S.sig) return;
   S.sig = sig;
   const drv = d.driver;
-  const gpsChip = `<span class="gps ${S.gps === 'ok' ? 'ok' : S.gps === 'bad' ? 'bad' : ''}"><i></i>GPS ${S.gps === 'ok' ? 'faol' : S.gps === 'bad' ? 'o\'chiq' : '…'}</span>`;
   const shell = (content) => `
   <div class="d-wrap">
     <div class="d-top">
-      <div class="row between">${logoHTML()}${gpsChip}</div>
+      <div class="row between">${logoHTML()}${gpsChip()}</div>
       <div class="d-who"><div class="avatar lg">${esc(initials(drv.full_name))}</div>
         <div class="grow"><h2>${esc(drv.full_name)}</h2><div class="sub">${esc(drv.car_model)} <span class="plate">${esc(drv.car_number)}</span></div></div></div>
     </div>
     <div class="d-body">${content}</div>
-  </div>
-  <nav class="tabbar"><div class="tabbar-in">
-    <button class="tab ${S.tab === 'home' ? 'on' : ''}" data-tab="home">${icon('home')}Asosiy${d.offers.length && !d.current ? `<span class="dot">${d.offers.length}</span>` : ''}</button>
-    <button class="tab ${S.tab === 'history' ? 'on' : ''}" data-tab="history">${icon('history')}Tarix</button>
-    <button class="tab ${S.tab === 'profile' ? 'on' : ''}" data-tab="profile">${icon('user')}Profil</button>
-  </div></nav>`;
+  </div>${tabbar(d)}`;
 
   if (S.tab !== 'home') destroyTripMap();
   if (S.tab === 'home') $('#app').innerHTML = shell(homeView(d));
   else if (S.tab === 'history') { $('#app').innerHTML = shell('<div class="loading"><div class="spinner"></div></div>'); historyView(); }
   else $('#app').innerHTML = shell(profileView(d));
-  $$('[data-tab]').forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; render(true); window.scrollTo(0, 0); }));
+  bindTabs();
   bindHome();
   if (S.tab === 'home' && d.current) mountTripMap(d.current);
 }
+const gpsChip = () => `<span class="gps ${S.gps === 'ok' ? 'ok' : S.gps === 'bad' ? 'bad' : ''}"><i></i>GPS ${S.gps === 'ok' ? 'faol' : S.gps === 'bad' ? 'o\'chiq' : '…'}</span>`;
 
 function alerts(d) {
   const out = [];
@@ -144,6 +238,21 @@ function alerts(d) {
   if (S.gps === 'bad') out.push(`<div class="alert red">${icon('pin')}<div>Joylashuvga ruxsat bering. GPS o'chiq bo'lsa, buyurtmalar sizga yetib kelmaydi.</div></div>`);
   if (!d.driver.route_ids.length) out.push(`<div class="alert yellow">${icon('route')}<div>Qaysi yo'nalishlarda ishlashingizni pastda tanlang.</div></div>`);
   return out.join('');
+}
+
+function offerCard(o) {
+  return `<div class="offer ${S.newIds?.has(o.id) ? 'new' : ''}">
+    <div class="offer-top"><div><div class="route">${esc(routeName(o.route_id))}</div><div class="small faint">#${o.id} · ${ago(o.created_at)}</div></div><div class="price">${num(o.price)}<span class="small faint" style="font-family:var(--font)"> so'm</span></div></div>
+    <div class="offer-meta">
+      <span>${icon('pin')}${o.to_client_km != null ? `Sizdan ${o.to_client_km} km` : 'Masofa noma\'lum'}</span>
+      <span>${icon('users')}${o.passengers} kishi</span>
+      ${Number(o.distance_km) ? `<span>${icon('route')}${o.distance_km} km yo'l</span>` : ''}
+      <span>${icon('user')}${esc(o.client_name)}</span>
+    </div>
+    <div class="offer-addr"><span><i class="a"></i>${esc(o.pickup_name || 'Xaritadagi nuqta')}${o.at_home ? ' · 🏠 uyidan' : ''}</span><span><i class="b"></i>${esc(o.dest_name || placeName(o.route_id))}</span></div>
+    ${o.comment ? `<div class="small muted" style="margin:-4px 0 12px">💬 ${esc(o.comment)}</div>` : ''}
+    <div class="offer-actions"><button class="btn" data-reject="${o.id}">O'tkazish</button><button class="btn primary" data-accept="${o.id}">${icon('check')} Qabul qilish</button></div>
+  </div>`;
 }
 
 function homeView(d) {
@@ -165,23 +274,9 @@ function homeView(d) {
 
   let main;
   if (cur) main = tripView(cur);
-  else if (st === 'online' && d.offers.length) {
-    main = `<div class="sec-title">Yangi buyurtmalar <span class="badge yellow">${d.offers.length}</span></div>` + d.offers.map((o) => `
-      <div class="offer ${S.newIds?.has(o.id) ? 'new' : ''}">
-        <div class="offer-top"><div><div class="route">${esc(routeName(o.route_id))}</div><div class="small faint">#${o.id} · ${ago(o.created_at)}</div></div><div class="price">${num(o.price)}<span class="small faint" style="font-family:var(--font)"> so'm</span></div></div>
-        <div class="offer-meta">
-          <span>${icon('pin')}${o.to_client_km != null ? `Sizdan ${o.to_client_km} km` : 'Masofa noma\'lum'}</span>
-          <span>${icon('users')}${o.passengers} kishi</span>
-          ${Number(o.distance_km) ? `<span>${icon('route')}${o.distance_km} km yo'l</span>` : ''}
-          <span>${icon('user')}${esc(o.client_name)}</span>
-        </div>
-        <div class="offer-actions"><button class="btn" data-reject="${o.id}">O'tkazish</button><button class="btn primary" data-accept="${o.id}">${icon('check')} Qabul qilish</button></div>
-      </div>`).join('');
-  } else if (st === 'online') {
-    main = `<div class="empty-state"><div class="radar">${icon('search')}</div><h3>Buyurtma qidirilmoqda…</h3><div class="small">Mijoz yaqinda buyurtma bersa, shu yerda paydo bo'ladi va ovozli signal eshitiladi.</div></div>`;
-  } else {
-    main = `<div class="empty-state idle"><div class="radar">${icon('car')}</div><h3>Ishni boshlashga tayyormisiz?</h3><div class="small">Yo'nalishlarni tanlang va yuqoridagi yashil tugma bilan liniyaga chiqing.</div></div>`;
-  }
+  else if (st === 'online' && d.offers.length) main = `<div class="sec-title">Yangi buyurtmalar <span class="badge yellow">${d.offers.length}</span></div>` + d.offers.map(offerCard).join('');
+  else if (st === 'online') main = `<div class="empty-state"><div class="radar">${icon('search')}</div><h3>Buyurtma qidirilmoqda…</h3><div class="small">Yaqin atrofda mijoz taksi chaqirsa, ovozli signal chalinadi va buyurtma shu yerda paydo bo'ladi.</div></div>`;
+  else main = `<div class="empty-state idle"><div class="radar">${icon('car')}</div><h3>Ishni boshlashga tayyormisiz?</h3><div class="small">Yo'nalishlarni tanlang va yuqoridagi yashil tugma bilan liniyaga chiqing.</div></div>`;
   return alerts(d) + power + mini + main + routes;
 }
 
@@ -190,27 +285,30 @@ function tripView(o) {
   const [next, label, cls] = NEXT[o.status];
   const target = o.status === 'ontrip' && o.dest_lat ? { lat: o.dest_lat, lng: o.dest_lng, name: 'Manzilga' } : o.status === 'ontrip' ? null : { lat: o.pickup_lat, lng: o.pickup_lng, name: 'Mijozga' };
   const title = { accepted: 'Mijozga yo\'l oling', arrived: 'Mijozni kuting', ontrip: 'Safar davom etmoqda' }[o.status];
+  const homeNote = c.home_note && c.home_lat != null && YM.km({ lat: c.home_lat, lng: c.home_lng }, { lat: o.pickup_lat, lng: o.pickup_lng }) < 0.15 ? c.home_note : '';
   return `<div class="trip">
     <div class="map" id="tripMap"></div>
     <div class="trip-body">
       <div class="stepper">${[1, 2, 3, 4].map((i) => `<div class="${i <= STAGES[o.status] ? 'on' : ''}"></div>`).join('')}</div>
       <div class="stage"><div><div class="tiny faint">#${o.id} · ${esc(routeName(o.route_id))}</div><h3>${title}</h3></div>${badge(ORDER_STATUS, o.status)}</div>
+      <div class="trip-eta" id="tripEta"></div>
+      <div class="offer-addr big"><span><i class="a"></i><b>${esc(o.pickup_name || 'Xaritadagi nuqta')}</b>${homeNote ? `<small>🏠 Mo'ljal: ${esc(homeNote)}</small>` : ''}</span><span><i class="b"></i><b>${esc(o.dest_name || placeName(o.route_id))}</b></span></div>
       <div class="client"><div class="avatar">${esc(initials(c.full_name))}</div><div class="grow"><b>${esc(c.full_name || 'Mijoz')}</b><div class="small faint">${fmtPhone(c.phone)}${c.username ? ' · @' + esc(c.username) : ''}</div></div>
         ${c.phone ? `<a class="call" href="tel:+998${esc(c.phone)}" aria-label="Qo'ng'iroq">${icon('phone')}</a>` : ''}</div>
+      ${o.comment ? `<div class="alert yellow">💬 <div>${esc(o.comment)}</div></div>` : ''}
       <div class="trip-grid">
         <div><span>Narx (naqd)</span><b>${som(o.price)}</b></div>
         <div><span>Yo'lovchilar</span><b>${o.passengers} kishi</b></div>
         <div><span>Masofa</span><b>${Number(o.distance_km) ? o.distance_km + ' km' : '—'}</b></div>
         <div><span>Qabul qilingan</span><b>${fmtTime(o.accepted_at)}</b></div>
       </div>
-      ${target ? `<a class="btn block" target="_blank" rel="noopener" href="${navLink(target.lat, target.lng)}">${icon('nav')} ${target.name} yo'l (Yandex)</a>` : ''}
+      ${target ? `<a class="btn block" target="_blank" rel="noopener" href="${navLink(target.lat, target.lng)}">${icon('nav')} ${target.name} yo'l (Yandex Navigator)</a>` : ''}
       <button class="btn ${cls} lg block" data-next="${next}" data-id="${o.id}">${label}</button>
       ${o.status !== 'ontrip' ? `<button class="btn ghost sm" data-cancel="${o.id}" style="align-self:center;color:var(--red)">Buyurtmadan voz kechish</button>` : ''}
     </div></div>`;
 }
 
 function bindHome() {
-  const act = async (fn) => { if (S.busy) return; S.busy = true; try { await fn(); } catch (e) { toast(e.message, 'err'); } S.busy = false; await refresh(); };
   const p = $('#power');
   if (p) p.onclick = () => act(async () => {
     try { S.audio ||= new (window.AudioContext || window.webkitAudioContext)(); S.audio.resume(); } catch {}
@@ -223,7 +321,7 @@ function bindHome() {
     ids.has(b.dataset.route) ? ids.delete(b.dataset.route) : ids.add(b.dataset.route);
     await api('routes', 'PUT', { route_ids: [...ids] });
   })));
-  $$('[data-accept]').forEach((b) => (b.onclick = () => act(async () => { await api(`orders/${b.dataset.accept}/accept`, 'POST'); toast('Buyurtma qabul qilindi! Mijozga xabar yuborildi'); })));
+  $$('[data-accept]').forEach((b) => (b.onclick = () => act(async () => { closeSignal(); await api(`orders/${b.dataset.accept}/accept`, 'POST'); toast('Buyurtma qabul qilindi! Mijozga xabar yuborildi'); })));
   $$('[data-reject]').forEach((b) => (b.onclick = () => act(() => api(`orders/${b.dataset.reject}/reject`, 'POST'))));
   $$('[data-next]').forEach((b) => (b.onclick = () => act(async () => {
     await api(`orders/${b.dataset.id}/${b.dataset.next}`, 'POST');
@@ -241,28 +339,81 @@ function bindHome() {
   };
 }
 
-// Joriy buyurtma xaritasi
+// ====================== Joriy buyurtma xaritasi (marshrut bilan) ======================
 async function mountTripMap(o) {
   const el = $('#tripMap');
   if (!el) return;
   if (S.trip && S.trip.id === o.id && S.trip.status === o.status && S.trip.el.isConnected) return;
   destroyTripMap();
-  S.trip = { id: o.id, status: o.status, el };
+  const trip = { id: o.id, status: o.status, el };
+  S.trip = trip;
   const drv = S.data.driver;
-  const m = await createMap(el, { center: [o.pickup_lat, o.pickup_lng], zoom: 14 });
-  if (!m || !S.trip || S.trip.el !== el) { m?.map.destroy(); return; }
-  S.trip.map = m.map;
-  const pts = [[o.pickup_lat, o.pickup_lng]];
-  m.map.geoObjects.add(new m.ymaps.Placemark([o.pickup_lat, o.pickup_lng], { iconCaption: 'Mijoz' }, { preset: 'islands#redCircleDotIconWithCaption' }));
-  if (o.dest_lat) { pts.push([o.dest_lat, o.dest_lng]); m.map.geoObjects.add(new m.ymaps.Placemark([o.dest_lat, o.dest_lng], { iconCaption: 'Manzil' }, { preset: 'islands#blackCircleDotIconWithCaption' })); }
-  if (drv.lat) {
-    pts.push([drv.lat, drv.lng]);
-    S.trip.me = new m.ymaps.Placemark([drv.lat, drv.lng], { hintContent: 'Siz' }, { preset: 'islands#yellowAutoIcon' });
-    m.map.geoObjects.add(S.trip.me);
+  const pickup = { lat: o.pickup_lat, lng: o.pickup_lng };
+  const dest = o.dest_lat != null ? { lat: o.dest_lat, lng: o.dest_lng } : null;
+  const me = S.me || (drv.lat != null ? { lat: drv.lat, lng: drv.lng } : null);
+  const m = await YM.create(el, { center: pickup, zoom: 15, controls: ['zoom', '3d'] });
+  if (!m || S.trip !== trip) { m?.destroy(); return; }
+  trip.map = m;
+  const c = o.client || {};
+  if (c.home_lat != null && YM.km({ lat: c.home_lat, lng: c.home_lng }, pickup) > 0.15) m.marker({ lat: c.home_lat, lng: c.home_lng }, { html: YM.MK.home(c.full_name), z: 3 });
+  if (o.status !== 'ontrip') m.marker(pickup, { html: YM.MK.pickup(o.pickup_name || c.full_name || 'Mijoz'), anchor: 'bottom', z: 6 });
+  if (dest) m.marker(dest, { html: YM.MK.dest(o.dest_name || 'Manzil'), anchor: 'bottom', z: 5 });
+  if (me) trip.me = m.marker(me, { html: YM.MK.car(), z: 8 });
+  const target = o.status === 'ontrip' ? dest : pickup;
+  m.fit([me, pickup, o.status === 'ontrip' ? dest : null].filter(Boolean), { maxZoom: 16, duration: 0 });
+  if (me && target) {
+    const r = await m.route(me, target);
+    if (S.trip !== trip) return;
+    m.line(r.points, { color: '#2b67e0', width: 5, dash: r.real ? undefined : [8, 8] });
+    const eta = $('#tripEta');
+    if (eta) eta.innerHTML = `<span>${icon('route')} ${r.km.toFixed(1)} km</span>${r.min ? `<span>${icon('clock')} ~${r.min} daqiqa</span>` : ''}`;
   }
-  if (pts.length > 1) m.map.setBounds(m.ymaps.util.bounds.fromPoints(pts), { checkZoomRange: true, zoomMargin: 40 });
 }
 function destroyTripMap() { try { S.trip?.map?.destroy(); } catch {} S.trip = null; }
+
+// ====================== Xarita bo'limi: uylar, bekatlar, buyurtmalar ======================
+async function mountDriverMap() {
+  const el = $('#dMap');
+  const d = S.data;
+  const me = S.me || (d.driver.lat != null ? { lat: d.driver.lat, lng: d.driver.lng } : null);
+  const m = await YM.create(el, { center: me || { lat: 38.987, lng: 65.692 }, zoom: 14, controls: ['zoom', '3d', 'locate'], onLocate: (v) => S.me && v.setView(S.me, 16) });
+  if (!m || $('#dMap') !== el) { m?.destroy(); return; }
+  S.dmap = m;
+  S.dlayers = { homes: [], points: [], offers: [], me: null, order: [] };
+  await loadMapData(true);
+  updateDriverMap();
+}
+async function loadMapData(force) {
+  if (!force && Date.now() - S.mapDataAt < 60000) return;
+  try { S.mapData = await api('mapdata'); S.mapDataAt = Date.now(); } catch (e) { return toast(e.message, 'err'); }
+  const m = S.dmap;
+  if (!m) return;
+  S.dlayers.homes.forEach((x) => x.remove()); S.dlayers.points.forEach((x) => x.remove());
+  S.dlayers.homes = S.mapData.homes.map((h) => m.marker(h, { html: YM.MK.home(h.name), z: 2, title: h.note ? `${h.name} — ${h.note}` : h.name, onClick: () => toast(`🏠 ${h.name}${h.note ? ' — ' + h.note : ''}`, 'info') }));
+  S.dlayers.points = S.mapData.points.map((p) => m.marker(p, { html: YM.MK.point(p.kind, p.name), z: 4, title: p.note || p.name }));
+  const ch = $('#cHomes'), cp = $('#cPoints');
+  if (ch) ch.textContent = S.mapData.homes.length;
+  if (cp) cp.textContent = S.mapData.points.length;
+}
+function updateDriverMap() {
+  const m = S.dmap;
+  if (!m) return;
+  loadMapData(false);
+  const d = S.data;
+  const me = S.me || (d.driver.lat != null ? { lat: d.driver.lat, lng: d.driver.lng } : null);
+  if (me) S.dlayers.me ? S.dlayers.me.set(me) : (S.dlayers.me = m.marker(me, { html: YM.MK.car(), z: 9 }));
+  S.dlayers.offers.forEach((x) => x.remove());
+  S.dlayers.offers = d.current ? [] : d.offers.map((o) => m.marker({ lat: o.pickup_lat, lng: o.pickup_lng }, { html: YM.MK.order(num(o.price)), z: 8, onClick: () => openSignal(o) }));
+  S.dlayers.order.forEach((x) => x.remove());
+  S.dlayers.order = [];
+  if (d.current) S.dlayers.order.push(m.marker({ lat: d.current.pickup_lat, lng: d.current.pickup_lng }, { html: YM.MK.pickup(d.current.pickup_name || 'Mijoz'), anchor: 'bottom', z: 7 }));
+  const chip = $('.dmap-top .gps');
+  if (chip) chip.outerHTML = gpsChip();
+}
+function destroyDriverMap() {
+  try { S.dmap?.destroy(); } catch {}
+  S.dmap = null;
+}
 
 async function historyView() {
   try {

@@ -4,7 +4,7 @@ const api = makeApi('/api/admin/', TOKEN, () => renderLogin());
 const S = { section: 'dashboard', timers: [], routes: [], places: [], map: null };
 
 const SECTIONS = [
-  ['Asosiy', [['dashboard', 'Boshqaruv paneli', 'dashboard'], ['map', 'Jonli xarita', 'map']]],
+  ['Asosiy', [['dashboard', 'Boshqaruv paneli', 'dashboard'], ['map', 'Jonli xarita', 'map'], ['points', 'Bekatlar va manzillar', 'pin']]],
   ['Boshqaruv', [['drivers', 'Taksilar', 'car'], ['orders', 'Buyurtmalar', 'receipt'], ['clients', 'Mijozlar', 'users']]],
   ['Sozlamalar', [['bot', 'Mijoz boti', 'bot'], ['prices', 'Masofa narxlari', 'route'], ['subscription', 'Abonent taksi', 'wallet']]]
 ];
@@ -129,37 +129,112 @@ VIEWS.dashboard = async function () {
 
 // ---------- Jonli xarita ----------
 VIEWS.map = async function () {
-  page().innerHTML = head('Jonli xarita', 'Liniyadagi haydovchilar va kutilayotgan buyurtmalar (har 10 soniyada yangilanadi)',
-    `<div class="legend"><span><i style="background:var(--green)"></i>Bo'sh haydovchi</span><span><i style="background:var(--blue)"></i>Buyurtmada</span><span><i style="background:var(--red)"></i>Haydovchi kutayotgan mijoz</span></div>`) +
+  const show = store('mtaxi_admin_layers') || { drivers: true, orders: true, homes: true, points: true };
+  page().innerHTML = head('Jonli xarita', 'Haydovchilar, kutilayotgan buyurtmalar, mijozlar uylari va bekatlar (har 10 soniyada yangilanadi)',
+    `<div class="layer-toggles">${[['drivers', '🚕 Haydovchilar'], ['orders', '🔴 Buyurtmalar'], ['homes', '🏠 Mijozlar uyi'], ['points', '🚏 Bekatlar']].map(([k, t]) =>
+      `<button class="chip ${show[k] ? 'on' : ''}" data-layer="${k}">${t} <b data-cnt="${k}"></b></button>`).join('')}</div>`) +
     '<div class="card" style="padding:8px"><div class="map map-page" id="bigMap"></div></div>';
-  const m = await createMap($('#bigMap'), { zoom: 10, center: [38.95, 65.7] });
+  const m = await YM.create($('#bigMap'), { zoom: 11, center: { lat: 38.95, lng: 65.72 }, controls: ['zoom', '3d'] });
   if (!m) return;
-  S.map = m.map;
-  const col = new m.ymaps.GeoObjectCollection();
-  m.map.geoObjects.add(col);
-  for (const p of S.places) {
-    m.map.geoObjects.add(new m.ymaps.Placemark([p.lat, p.lng], { iconContent: p.name }, { preset: 'islands#blackStretchyIcon' }));
-  }
-  const draw = async () => {
-    const d = await api('map');
-    col.removeAll();
-    for (const x of d.drivers) {
-      col.add(new m.ymaps.Placemark([x.lat, x.lng], {
-        hintContent: `${x.full_name} · ${x.car_number}`,
-        balloonContentHeader: esc(x.full_name),
-        balloonContentBody: `${esc(x.car_model)} · <b>${esc(x.car_number)}</b><br>${DRIVER_STATUS[x.status][0]}<br><small>Joylashuv: ${ago(x.location_at)}</small>`
-      }, { preset: x.status === 'busy' ? 'islands#blueAutoIcon' : 'islands#greenAutoIcon' }));
-    }
-    for (const o of d.orders.filter((o) => o.status === 'searching')) {
-      col.add(new m.ymaps.Placemark([o.pickup_lat, o.pickup_lng], {
-        hintContent: `#${o.id} · ${routeName(o.route_id)} · ${som(o.price)}`,
-        balloonContentHeader: `Buyurtma #${o.id}`,
-        balloonContentBody: `${esc(routeName(o.route_id))}<br>${o.passengers} kishi · <b>${som(o.price)}</b><br><small>${ago(o.created_at)}</small>`
-      }, { preset: 'islands#redCircleDotIcon' }));
-    }
+  S.map = m;
+  for (const p of S.places) m.marker(p, { html: `<span class="mk-label strong">${esc(p.name)}</span>`, z: 1 });
+  const L = { drivers: [], orders: [], homes: [], points: [] };
+  let data = null;
+  const paint = (k) => {
+    L[k].forEach((x) => x.remove());
+    L[k] = [];
+    if (!data || !show[k]) return;
+    if (k === 'drivers') L[k] = data.drivers.map((x) => m.marker(x, { html: YM.MK.car(x.status === 'busy'), z: 9, title: `${x.full_name} · ${x.car_number}`,
+      onClick: () => toast(`🚕 ${x.full_name} · ${x.car_number} · ${DRIVER_STATUS[x.status][0]} · ${ago(x.location_at)}`, 'info') }));
+    if (k === 'orders') L[k] = data.orders.filter((o) => o.status === 'searching').map((o) => m.marker({ lat: o.pickup_lat, lng: o.pickup_lng }, { html: YM.MK.order('#' + o.id + ' · ' + num(o.price)), z: 8,
+      onClick: () => toast(`#${o.id} · ${routeName(o.route_id)} · ${o.pickup_name || ''} → ${o.dest_name || ''} · ${som(o.price)} · ${ago(o.created_at)}`, 'info') }));
+    if (k === 'homes') L[k] = data.homes.map((h) => m.marker(h, { html: YM.MK.home(h.name), z: 2, title: h.name,
+      onClick: () => toast(`🏠 ${h.name} · ${fmtPhone(h.phone)}${h.note ? ' · ' + h.note : ''}`, 'info') }));
+    if (k === 'points') L[k] = data.points.filter((p) => p.active).map((p) => m.marker(p, { html: YM.MK.point(p.kind, p.name), z: 5, title: p.note || p.name }));
+    const c = $(`[data-cnt="${k}"]`);
+    if (c) c.textContent = k === 'orders' ? data.orders.filter((o) => o.status === 'searching').length : k === 'points' ? data.points.filter((p) => p.active).length : data[k].length;
   };
+  $$('[data-layer]').forEach((b) => (b.onclick = () => {
+    const k = b.dataset.layer; show[k] = !show[k]; b.classList.toggle('on', show[k]); store('mtaxi_admin_layers', show); paint(k);
+  }));
+  const draw = async () => { data = await api('map'); Object.keys(L).forEach(paint); };
   await draw();
   every(10000, draw);
+};
+
+// ---------- Bekatlar va manzillar ----------
+VIEWS.points = async function () {
+  let list = await api('points');
+  let adding = false;
+  const placeName = (id) => S.places.find((p) => p.id === id)?.name || '—';
+  page().innerHTML = head('Bekatlar va manzillar', 'Xaritada istalgan joyni belgilang: bekat, bozor, shifoxona va h.k. Ular barcha haydovchilar va mijozlar xaritasida ko\'rinadi, mijozlar ularni manzil sifatida tanlaydi.',
+    `<button class="btn primary" id="addBtn">${icon('plus')} Xaritadan qo'shish</button>`) + `
+  <div class="points-grid">
+    <div class="card" style="padding:8px;position:relative"><div class="map map-page" id="pMap"></div><div class="add-hint hidden" id="addHint">${icon('pin')} Xaritada kerakli joyni bosing <button class="btn sm" id="addCancel">Bekor qilish</button></div></div>
+    <div class="card"><div class="card-head"><h3>Ro'yxat</h3><span class="small faint" id="pCount"></span></div><div id="pList"></div></div>
+  </div>`;
+  const m = await YM.create($('#pMap'), { zoom: 11, center: { lat: 38.95, lng: 65.72 }, controls: ['zoom', '3d'] });
+  if (m) S.map = m;
+  let mk = [];
+  const draw = () => {
+    mk.forEach((x) => x.remove());
+    mk = m ? list.map((p) => m.marker(p, {
+      html: YM.MK.point(p.kind, p.name), z: 5, draggable: true, title: 'Surib joyini o\'zgartiring, bosib tahrirlang',
+      onClick: () => edit(p),
+      onDragEnd: async (pt) => {
+        try { const r = await api('points/' + p.id, 'PUT', { ...p, ...pt }); Object.assign(p, r); toast(`«${p.name}» joyi yangilandi`); } catch (e) { toast(e.message, 'err'); }
+        drawList();
+      }
+    })) : [];
+    drawList();
+  };
+  const drawList = () => {
+    $('#pCount').textContent = list.length + ' ta';
+    $('#pList').innerHTML = list.length ? list.map((p) => `<div class="pt-row ${p.active ? '' : 'off'}">
+        <div class="pt-ic k-${esc(p.kind)}">${{ bekat: '🚏', manzil: '📍', bozor: '🛒', shifoxona: '🏥', maktab: '🏫', boshqa: '⭐' }[p.kind] || '📍'}</div>
+        <div class="grow"><b>${esc(p.name)}</b><div class="small faint">${esc(POINT_KINDS[p.kind] || p.kind)} · ${esc(placeName(p.place_id))}${p.note ? ' · ' + esc(p.note) : ''}${p.active ? '' : ' · <span class="badge plain">yashirin</span>'}</div></div>
+        <div class="td-actions"><button class="btn sm icon-only" data-fly="${p.id}" title="Xaritada">${icon('pin')}</button><button class="btn sm icon-only" data-edit="${p.id}" title="Tahrirlash">${icon('edit')}</button><button class="btn sm icon-only danger" data-del="${p.id}" title="O'chirish">${icon('trash')}</button></div>
+      </div>`).join('') : `<div class="empty"><div class="big">🚏</div>Hali nuqtalar yo'q.<br>«Xaritadan qo'shish» tugmasini bosing va xaritada joyni belgilang — masalan, Qarshi va Koson bekatlari.</div>`;
+    $$('[data-fly]').forEach((b) => (b.onclick = () => { const p = list.find((x) => String(x.id) === b.dataset.fly); m?.setView(p, 17); }));
+    $$('[data-edit]').forEach((b) => (b.onclick = () => edit(list.find((x) => String(x.id) === b.dataset.edit))));
+    $$('[data-del]').forEach((b) => (b.onclick = async () => {
+      const p = list.find((x) => String(x.id) === b.dataset.del);
+      if (!(await confirmBox(`«${esc(p.name)}» o'chirilsinmi?`, { ok: 'O\'chirish', danger: true }))) return;
+      try { await api('points/' + p.id, 'DELETE'); list = list.filter((x) => x !== p); toast('O\'chirildi'); draw(); } catch (e) { toast(e.message, 'err'); }
+    }));
+  };
+  const nearestPlace = (pt) => S.places.reduce((best, p) => (!best || YM.km(p, pt) < YM.km(best, pt) ? p : best), null);
+  function edit(p, pt) {
+    const isNew = !p;
+    const v = p || { name: '', kind: 'bekat', place_id: nearestPlace(pt)?.id || '', note: '', active: true, ...pt };
+    const md = modal({
+      title: isNew ? 'Yangi nuqta' : 'Nuqtani tahrirlash', width: 480,
+      body: `<div class="form-grid">
+        <div class="field full"><label>Nomi</label><input class="input" id="fName" value="${esc(v.name)}" placeholder="Masalan: Qarshi avtovokzali" maxlength="60"></div>
+        <div class="field"><label>Turi</label><select class="input" id="fKind">${Object.entries(POINT_KINDS).map(([k, t]) => `<option value="${k}" ${k === v.kind ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div class="field"><label>Aholi punkti</label><select class="input" id="fPlace"><option value="">—</option>${S.places.map((x) => `<option value="${x.id}" ${x.id === v.place_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
+        <div class="field full"><label>Izoh (ixtiyoriy)</label><input class="input" id="fNote" value="${esc(v.note)}" placeholder="Masalan: Mudin yo'nalishi mashinalari shu yerda turadi" maxlength="200"></div>
+        <div class="field full"><label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="fActive" ${v.active ? 'checked' : ''}> Haydovchi va mijozlarga ko'rinsin</label></div>
+        <div class="field full small faint">Koordinata: ${Number(v.lat).toFixed(5)}, ${Number(v.lng).toFixed(5)} — joyini o'zgartirish uchun belgini xaritada suring</div>
+      </div>`,
+      foot: `<button class="btn" data-close>Bekor qilish</button><button class="btn primary" data-ok>${icon('check')} Saqlash</button>`
+    });
+    $('#fName', md).focus();
+    $('[data-ok]', md).onclick = async () => {
+      const body = { name: $('#fName', md).value, kind: $('#fKind', md).value, place_id: $('#fPlace', md).value || null, note: $('#fNote', md).value, active: $('#fActive', md).checked, lat: v.lat, lng: v.lng };
+      try {
+        if (isNew) list.push(await api('points', 'POST', body));
+        else Object.assign(p, await api('points/' + p.id, 'PUT', body));
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        md.close(); toast('Saqlandi'); draw();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  }
+  const setAdding = (on) => { adding = on; $('#addHint').classList.toggle('hidden', !on); $('#pMap').classList.toggle('picking', on); };
+  $('#addBtn').onclick = () => { if (!m) return toast('Xarita yuklanmagan', 'err'); setAdding(true); };
+  $('#addCancel').onclick = () => setAdding(false);
+  m?.on('click', (pt) => { if (!adding) return; setAdding(false); edit(null, pt); });
+  draw();
 };
 
 // ---------- Taksilar ----------
@@ -308,12 +383,13 @@ VIEWS.clients = async function () {
   let q = '';
   const draw = () => {
     const rows = list.filter((c) => !q || [c.full_name, c.phone, c.username].join(' ').toLowerCase().includes(q));
-    page().innerHTML = head('Mijozlar', `Telegram bot foydalanuvchilari: ${list.length} ta`) + `
+    page().innerHTML = head('Mijozlar', `Telegram ilova foydalanuvchilari: ${list.length} ta`) + `
     <div class="toolbar"><div class="search">${icon('search')}<input class="input" id="q" placeholder="Ism yoki telefon…" value="${esc(q)}"></div></div>
-    <div class="card"><div class="table-wrap">${rows.length ? `<table><thead><tr><th>Mijoz</th><th>Telefon</th><th>Safarlar</th><th>Ro'yxatdan o'tgan</th><th>Oxirgi faollik</th><th></th></tr></thead><tbody>
+    <div class="card"><div class="table-wrap">${rows.length ? `<table><thead><tr><th>Mijoz</th><th>Telefon</th><th>Uy</th><th>Safarlar</th><th>Ro'yxatdan o'tgan</th><th>Oxirgi faollik</th><th></th></tr></thead><tbody>
     ${rows.map((c) => `<tr>
       <td><div class="person"><div class="avatar">${esc(initials(c.full_name || c.username))}</div><div><b>${esc(c.full_name || 'Ro\'yxatdan o\'tmagan')}</b><span>${c.username ? '@' + esc(c.username) : 'ID ' + c.id}</span></div></div></td>
       <td class="nowrap">${c.phone ? `<a href="tel:+998${esc(c.phone)}">${fmtPhone(c.phone)}</a>` : '—'}</td>
+      <td class="small">${c.home_lat != null ? `<a target="_blank" rel="noopener" href="https://yandex.uz/maps/?pt=${c.home_lng},${c.home_lat}&z=17&l=map">🏠 Xaritada</a>${c.home_note ? `<div class="faint">${esc(c.home_note)}</div>` : ''}` : '<span class="faint">—</span>'}</td>
       <td><b>${c.orders.done}</b> <span class="faint small">/ ${c.orders.total} buyurtma</span></td>
       <td class="small nowrap">${fmtDate(c.created_at)}</td>
       <td class="small nowrap">${ago(c.last_seen)}</td>
@@ -333,7 +409,7 @@ VIEWS.clients = async function () {
 VIEWS.bot = async function () {
   const b = await api('bot');
   const wh = b.webhook || {};
-  page().innerHTML = head('Mijoz boti', 'Qishloq aholisi taksini shu Telegram bot orqali chaqiradi') + `
+  page().innerHTML = head('Mijoz boti', 'Qishloq aholisi taksini shu Telegram bot ichidagi ilova (Mini App) orqali chaqiradi') + `
   <div class="grid-2 even">
     <div class="card">
       ${b.connected ? `
@@ -345,12 +421,14 @@ VIEWS.bot = async function () {
           <dt>Token</dt><dd><code>${esc(b.token_hint)}</code></dd>
           <dt>Ulangan vaqt</dt><dd>${fmtDT(b.connected_at)}</dd>
           <dt>Webhook</dt><dd>${wh.url ? esc(wh.url) : '<span class="badge red">o\'rnatilmagan</span>'}</dd>
+          <dt>Mini App</dt><dd>${b.app_url ? `<a href="${esc(b.app_url)}" target="_blank" rel="noopener">${esc(b.app_url)}</a>` : '<span class="badge yellow">sozlanmagan — «Qayta sozlash»ni bosing</span>'}</dd>
           <dt>Navbatdagi xabarlar</dt><dd>${wh.pending_update_count ?? '—'}</dd>
           ${wh.last_error_message ? `<dt>Oxirgi xato</dt><dd style="color:var(--red)">${esc(wh.last_error_message)} <span class="faint small">(${fmtDT(wh.last_error_date * 1000)})</span></dd>` : ''}
           ${wh.error ? `<dt>Holat</dt><dd style="color:var(--red)">${esc(wh.error)}</dd>` : ''}
         </dl>
         <div class="row wrap"><a class="btn primary" href="https://t.me/${esc(b.username)}" target="_blank" rel="noopener">${icon('send')} Botni ochish</a>
-          <button class="btn" id="reconnect">${icon('refresh')} Tokenni almashtirish</button>
+          <button class="btn" id="resetup">${icon('refresh')} Qayta sozlash</button>
+          <button class="btn" id="reconnect">${icon('key')} Tokenni almashtirish</button>
           <button class="btn danger" id="disconnect">Uzish</button></div>`
       : `<div class="bot-hero"><div class="bot-ava">${icon('bot')}</div><div><h3 style="font-size:19px">Bot ulanmagan</h3><span class="muted small">Tokenni kiriting — webhook avtomatik o'rnatiladi</span></div></div>`}
       <div id="tokenBox" class="${b.connected ? 'hidden' : ''}" style="margin-top:20px">
@@ -365,7 +443,7 @@ VIEWS.bot = async function () {
     </div>
     <div class="stack" style="gap:14px">
       <div class="card"><div class="card-head"><h3>Aloqa ma'lumotlari</h3></div>
-        <p class="small muted" style="margin:-6px 0 14px">Mijoz botda «☎️ Aloqa» tugmasini bosganda ko'rsatiladi</p>
+        <p class="small muted" style="margin:-6px 0 14px">Mijoz botda «☎️ Aloqa» tugmasini bosganda va ilova profilida ko'rsatiladi</p>
         <div class="form-grid">
           <div class="field"><label>Dispetcher telefoni</label><input class="input" id="sphone" value="${b.general?.support_phone ? fmtPhone(b.general.support_phone) : ''}" placeholder="+998 90 123 45 67"></div>
           <div class="field"><label>Telegram username</label><input class="input" id="suser" value="${esc(b.general?.support_username || '')}" placeholder="mtaxi_admin"></div>
@@ -387,6 +465,9 @@ VIEWS.bot = async function () {
   $('#connect').onclick = connect;
   $('#token').onkeydown = (e) => e.key === 'Enter' && connect();
   if ($('#reconnect')) $('#reconnect').onclick = () => $('#tokenBox').classList.toggle('hidden');
+  if ($('#resetup')) $('#resetup').onclick = async () => {
+    try { await api('bot/setup', 'POST'); toast('Webhook va Mini App tugmasi qayta sozlandi'); VIEWS.bot(); } catch (e) { toast(e.message, 'err'); }
+  };
   if ($('#disconnect')) $('#disconnect').onclick = async () => {
     if (!(await confirmBox('Bot uzilsinmi? Mijozlar buyurtma bera olmay qoladi.', { ok: 'Uzish', danger: true }))) return;
     await api('bot', 'DELETE'); toast('Bot uzildi'); VIEWS.bot();
@@ -424,7 +505,7 @@ VIEWS.prices = async function () {
   <div class="card" style="margin-bottom:14px"><div class="card-head"><h3>Yo'nalishlar</h3><span class="small faint">so'mda</span></div>
     <div class="table-wrap"><table class="price-table"><thead><tr><th>Yo'nalish</th><th>Faol</th><th>Boshlang'ich</th><th>1 km uchun</th><th>Eng kam narx</th><th>Markazdan markazgacha</th></tr></thead><tbody>
     ${routes.map((r, i) => `<tr>
-      <td><b>${esc(r.name)}</b><div class="small faint">${r.from_place === r.to_place ? 'Qishloq ichida: mijozdan manzilgacha' : 'Mijozdan ' + esc(placeName(r.to_place)) + ' markazigacha'}</div></td>
+      <td><b>${esc(r.name)}</b><div class="small faint">${r.from_place === r.to_place ? 'Qishloq ichida: mijozdan manzilgacha' : 'Mijozdan tanlangan manzilgacha (tanlanmasa — ' + esc(placeName(r.to_place)) + ' markazigacha)'}</div></td>
       <td><button class="switch ${r.active ? 'on' : ''}" data-i="${i}" data-k="active"></button></td>
       ${['base_price', 'per_km', 'min_price'].map((k) => `<td><input class="input sm mono" type="number" min="0" step="500" data-i="${i}" data-k="${k}" value="${r[k]}"></td>`).join('')}
       <td class="nowrap" data-preview="${i}"></td></tr>`).join('')}
@@ -440,7 +521,8 @@ VIEWS.prices = async function () {
     </div>
     <div class="card"><div class="card-head"><h3>Buyurtma tarqatish</h3></div>
       <div class="form-grid">
-        <div class="field"><label>Nechta eng yaqin haydovchiga</label><input class="input" type="number" min="1" max="50" data-d="nearest_count" value="${dispatch.nearest_count}"></div>
+        <div class="field"><label>Signal radiusi (km)</label><input class="input" type="number" min="0.5" max="100" step="0.5" data-d="radius_km" value="${dispatch.radius_km ?? 8}"><span class="hint">Mijozdan shu radiusdagi barcha bo'sh haydovchilarga signal boradi</span></div>
+        <div class="field"><label>Radiusda hech kim bo'lmasa</label><input class="input" type="number" min="1" max="50" data-d="nearest_count" value="${dispatch.nearest_count}"><span class="hint">Shuncha eng yaqin haydovchiga yuboriladi</span></div>
         <div class="field"><label>Hammaga ochilish (soniya)</label><input class="input" type="number" min="0" data-d="open_after_seconds" value="${dispatch.open_after_seconds}"><span class="hint">Yaqinlar qabul qilmasa, buyurtma barcha haydovchilarga ko'rinadi</span></div>
         <div class="field"><label>Buyurtma muddati (daqiqa)</label><input class="input" type="number" min="3" data-d="expire_minutes" value="${dispatch.expire_minutes}"><span class="hint">Shu vaqtda haydovchi topilmasa, mijozga xabar beriladi</span></div>
         <div class="field"><label>Joylashuv yangiligi (daqiqa)</label><input class="input" type="number" min="1" data-d="location_fresh_minutes" value="${dispatch.location_fresh_minutes}"><span class="hint">Joylashuvi eskirgan haydovchiga taklif yuborilmaydi</span></div>

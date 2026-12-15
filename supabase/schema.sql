@@ -124,6 +124,33 @@ create table if not exists subscription_payments (
 create index if not exists subpay_driver_idx on subscription_payments(driver_id, created_at desc);
 
 -- ---------------------------------------------------------------------
+-- 2-versiya: Telegram Mini App, mijoz uylari, bekatlar va manzillar
+-- ---------------------------------------------------------------------
+-- Mijozning uyi (haydovchilar va admin xaritasida uy belgisi bilan ko'rinadi)
+alter table clients add column if not exists home_lat  double precision;
+alter table clients add column if not exists home_lng  double precision;
+alter table clients add column if not exists home_note text not null default '';
+alter table clients add column if not exists home_at   timestamptz;
+
+-- Buyurtmada chiqish va borish joyi nomi (masalan: "Uyim", "Qarshi avtovokzali")
+alter table orders add column if not exists pickup_name text not null default '';
+alter table orders add column if not exists dest_name   text not null default '';
+alter table orders add column if not exists source      text not null default 'bot';
+
+-- Admin xaritadan belgilagan bekatlar va manzillar (hammaga ko'rinadi, marshrutda ishlatiladi)
+create table if not exists points (
+  id         bigserial primary key,
+  name       text not null,
+  kind       text not null default 'bekat' check (kind in ('bekat','manzil','bozor','shifoxona','maktab','boshqa')),
+  place_id   text references places(id) on delete set null,
+  lat        double precision not null,
+  lng        double precision not null,
+  note       text not null default '',
+  active     boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------
 -- Xavfsizlik: barcha jadvallarda RLS yoqiladi va siyosat qo'shilmaydi.
 -- Natijada anon kalit bilan hech narsa o'qib/yozib bo'lmaydi;
 -- faqat server (service role kaliti, Vercel'da) ishlaydi.
@@ -136,6 +163,7 @@ alter table clients               enable row level security;
 alter table orders                enable row level security;
 alter table order_offers          enable row level security;
 alter table subscription_payments enable row level security;
+alter table points                enable row level security;
 
 -- ---------------------------------------------------------------------
 -- Boshlang'ich ma'lumotlar (taxminiy narxlar — admin paneldan o'zgartiriladi)
@@ -159,7 +187,7 @@ insert into settings (key, value) values
       {"id": "kunlik",   "name": "1 kunlik",  "days": 1,  "price": 10000},
       {"id": "haftalik", "name": "1 haftalik","days": 7,  "price": 50000},
       {"id": "oylik",    "name": "1 oylik",   "days": 30, "price": 150000}]}'),
-  ('dispatch', '{"nearest_count": 5, "open_after_seconds": 60, "expire_minutes": 20, "location_fresh_minutes": 30}'),
+  ('dispatch', '{"radius_km": 8, "nearest_count": 5, "open_after_seconds": 60, "expire_minutes": 20, "location_fresh_minutes": 30}'),
   ('general',  '{"support_phone": "", "support_username": ""}')
 on conflict (key) do nothing;
 

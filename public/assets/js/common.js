@@ -132,38 +132,11 @@ function makeApi(prefix, tokenKey, onUnauthorized) {
   };
 }
 
-// ---------------- Yandex xarita ----------------
-let _config, _ymaps;
+// ---------------- Sozlamalar (Yandex kaliti, hudud) ----------------
+let _config;
 async function getConfig() {
   if (!_config) _config = await fetch('/api/config').then((r) => r.json()).catch(() => ({}));
   return _config;
-}
-function loadYmaps(key) {
-  if (!key) return Promise.reject(new Error('nokey'));
-  return (_ymaps ||= new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = `https://api-maps.yandex.ru/2.1/?apikey=${encodeURIComponent(key)}&lang=uz_UZ`;
-    s.onload = () => window.ymaps.ready(() => resolve(window.ymaps));
-    s.onerror = () => { _ymaps = null; reject(new Error('load')); };
-    document.head.appendChild(s);
-  }));
-}
-// Faqat Qashqadaryo hududini ko'rsatadigan xarita
-async function createMap(el, { center = [38.98, 65.69], zoom = 11 } = {}) {
-  const cfg = await getConfig();
-  try {
-    const ymaps = await loadYmaps(cfg.yandexKey);
-    const r = cfg.region || { south: 37.9, west: 64.8, north: 39.75, east: 67.65 };
-    const map = new ymaps.Map(el, { center, zoom, controls: ['zoomControl', 'typeSelector', 'fullscreenControl'] }, {
-      restrictMapArea: [[r.south, r.west], [r.north, r.east]], minZoom: 8, suppressMapOpenBlock: true
-    });
-    return { ymaps, map };
-  } catch (e) {
-    el.innerHTML = `<div class="map-empty"><div><b>Xarita yuklanmadi</b>${e.message === 'nokey'
-      ? 'Vercel sozlamalarida <code>YANDEX_MAPS_API_KEY</code> o\'rnatilmagan.'
-      : 'Internet aloqasini yoki Yandex kalit sozlamalarini tekshiring.'}</div></div>`;
-    return null;
-  }
 }
 
 // Navigatorda yo'l ochish (telefonda Yandex Navigator / Xaritalar)

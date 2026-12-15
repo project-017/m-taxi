@@ -15,12 +15,13 @@ function roadKm(a, b) {
 const straightKm = (a, b) => roadKm(a, b) / 1.25;
 
 // Narx: boshlang'ich + km × masofa, eng kam narxdan kam emas, 1000 so'mga yaxlitlanadi.
-//  • Shaharlararo: masofa = mijoz turgan joydan manzil markazigacha
+//  • Shaharlararo: masofa = mijoz turgan joydan manzilgacha (manzil tanlanmasa — shahar markazigacha)
 //  • Qishloq ichida: masofa = mijozdan ko'rsatilgan manzilgacha (manzil bo'lmasa — eng kam narx)
 function quote(route, places, pickup, dest) {
   const to = places.find((p) => p.id === route.to_place);
   let km = 0;
   if (route.from_place === route.to_place) km = dest ? roadKm(pickup, dest) : 0;
+  else if (dest) km = roadKm(pickup, dest);
   else if (to) km = roadKm(pickup, to);
   const raw = route.base_price + route.per_km * km;
   const price = Math.max(route.min_price, Math.round(raw / 1000) * 1000);

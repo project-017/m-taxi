@@ -38,7 +38,7 @@ http.createServer(async (req, res) => {
   }
 
   if (p.startsWith('/api/')) {
-    const m = p.match(/^\/api\/(admin|driver)(\/.*)?$/);
+    const m = p.match(/^\/api\/(admin|driver|app)(\/.*)?$/);
     const name = m ? m[1] : p.slice(5).replace(/\/$/, '');
     const file = path.join(root, 'api', name + '.js');
     if (!/^[a-z]+$/.test(name) || !fs.existsSync(file)) { res.statusCode = 404; return res.end('Not found'); }

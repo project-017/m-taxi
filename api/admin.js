@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const { db, must, httpError, getSetting, setSetting } = require('./_lib/db');
 const { sign, requireRole, hashPassword, safeEqual } = require('./_lib/auth');
 const { tg } = require('./_lib/telegram');
-const { dayStartTashkent, handler, pathParts, body, num, str, cleanPhone } = require('./_lib/util');
+const { dayStartTashkent, handler, pathParts, body, num, str, cleanPhone, inRegion } = require('./_lib/util');
 const { OPEN, refs, cancelOrder } = require('./_lib/orders');
 
 const DRIVER_COLS = 'id,full_name,phone,login,car_model,car_color,car_number,seats,status,route_ids,lat,lng,location_at,subscription_until,blocked,rating,trips,note,created_at';
@@ -27,6 +27,29 @@ function driverFields(p, { partial }) {
     out.password_hash = hashPassword(p.password);
   }
   return out;
+}
+
+const POINT_KINDS = ['bekat', 'manzil', 'bozor', 'shifoxona', 'maktab', 'boshqa'];
+function pointFields(p, places) {
+  const lat = num(p.lat, 'Kenglik', { min: -90, max: 90 }), lng = num(p.lng, 'Uzunlik', { min: -180, max: 180 });
+  if (!inRegion(lat, lng)) throw httpError(400, 'Nuqta Qashqadaryo viloyatidan tashqarida');
+  const kind = POINT_KINDS.includes(p.kind) ? p.kind : 'bekat';
+  const place_id = places.some((x) => x.id === p.place_id) ? p.place_id : null;
+  return { name: str(p.name, 'Nomi', { min: 2, max: 60 }), kind, place_id, lat, lng, note: String(p.note || '').trim().slice(0, 200), active: p.active !== false };
+}
+
+// Botni sozlash: webhook, buyruqlar, tavsif va Mini App menyu tugmasi
+async function setupBot(token, req, keep = {}) {
+  const info = await tg(token, 'getMe');
+  const base = (process.env.PUBLIC_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`).replace(/\/$/, '');
+  const secret = keep.secret || crypto.randomBytes(24).toString('hex');
+  const app_url = base + '/app/';
+  await tg(token, 'setWebhook', { url: base + '/api/bot', secret_token: secret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: !keep.secret });
+  await tg(token, 'setChatMenuButton', { menu_button: { type: 'web_app', text: '🚕 Taksi', web_app: { url: app_url } } }).catch(() => {});
+  await tg(token, 'setMyCommands', { commands: [{ command: 'start', description: 'Taksi chaqirish' }, { command: 'orders', description: 'Buyurtmalarim' }] }).catch(() => {});
+  await tg(token, 'setMyDescription', { description: 'm-taxi — Mudin, Koson va Qarshi yo\'nalishlarida taksi. Xaritadan joyingizni belgilang, eng yaqin haydovchi sizga keladi va uni xaritada kuzatib turasiz.' }).catch(() => {});
+  await tg(token, 'setMyShortDescription', { short_description: 'Mudin · Koson · Qarshi taksi xizmati' }).catch(() => {});
+  return setSetting('bot', { token, secret, app_url, username: info.username, name: info.first_name, connected_at: keep.connected_at || now() });
 }
 
 module.exports = handler(async (req) => {
@@ -134,7 +157,7 @@ module.exports = handler(async (req) => {
   if (a === 'clients') {
     if (!b && m === 'GET') {
       const [cl, os] = await Promise.all([
-        db().from('clients').select('id,username,full_name,phone,blocked,created_at,last_seen').order('created_at', { ascending: false }).limit(1000),
+        db().from('clients').select('id,username,full_name,phone,home_lat,home_lng,home_note,blocked,created_at,last_seen').order('created_at', { ascending: false }).limit(1000),
         db().from('orders').select('client_id,status').limit(10000)
       ]);
       const cnt = {};
@@ -169,6 +192,7 @@ module.exports = handler(async (req) => {
       if (p.dispatch) {
         const d = p.dispatch;
         await setSetting('dispatch', {
+          radius_km: num(d.radius_km ?? 8, 'Qidiruv radiusi', { min: 0.5, max: 100 }),
           nearest_count: num(d.nearest_count, 'Haydovchilar soni', { min: 1, max: 50 }),
           open_after_seconds: num(d.open_after_seconds, 'Kutish vaqti', { min: 0, max: 3600 }),
           expire_minutes: num(d.expire_minutes, 'Buyurtma muddati', { min: 3, max: 240 }),
@@ -226,7 +250,7 @@ module.exports = handler(async (req) => {
       let webhook = null;
       if (bot.token) webhook = await tg(bot.token, 'getWebhookInfo').catch((e) => ({ error: e.message }));
       return {
-        connected: !!bot.token, username: bot.username, name: bot.name, connected_at: bot.connected_at,
+        connected: !!bot.token, username: bot.username, name: bot.name, connected_at: bot.connected_at, app_url: bot.app_url || null,
         token_hint: bot.token ? bot.token.slice(0, 6) + '…' + bot.token.slice(-4) : null,
         webhook, general
       };
@@ -234,14 +258,14 @@ module.exports = handler(async (req) => {
     if (!b && m === 'PUT') {
       const token = str(body(req).token, 'Bot tokeni', { min: 20, max: 100 });
       if (!/^\d+:[\w-]+$/.test(token)) throw httpError(400, 'Token formati noto\'g\'ri. BotFather bergan tokenni to\'liq nusxalang');
-      const info = await tg(token, 'getMe');
-      const base = process.env.PUBLIC_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
-      const secret = crypto.randomBytes(24).toString('hex');
-      await tg(token, 'setWebhook', { url: base.replace(/\/$/, '') + '/api/bot', secret_token: secret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
-      await tg(token, 'setMyCommands', { commands: [{ command: 'start', description: 'Boshlash / asosiy menyu' }] }).catch(() => {});
-      await tg(token, 'setMyDescription', { description: 'm-taxi — Mudin, Koson va Qarshi yo\'nalishlarida taksi. Yo\'nalishni tanlang, lokatsiyangizni yuboring — eng yaqin haydovchi sizga keladi.' }).catch(() => {});
-      await setSetting('bot', { token, secret, username: info.username, name: info.first_name, connected_at: now() });
-      return { ok: true, username: info.username };
+      const saved = await setupBot(token, req);
+      return { ok: true, username: saved.username };
+    }
+    // Webhook va Mini App tugmasini qayta sozlash (sayt manzili o'zgarganda)
+    if (b === 'setup' && m === 'POST') {
+      if (!bot.token) throw httpError(400, 'Avval bot tokenini ulang');
+      const saved = await setupBot(bot.token, req, bot);
+      return { ok: true, username: saved.username, app_url: saved.app_url };
     }
     if (!b && m === 'DELETE') {
       if (bot.token) await tg(bot.token, 'deleteWebhook').catch(() => {});
@@ -269,11 +293,29 @@ module.exports = handler(async (req) => {
 
   // ---------------- Jonli xarita ----------------
   if (a === 'map' && m === 'GET') {
-    const [drivers, orders] = await Promise.all([
+    const [drivers, orders, homes, points] = await Promise.all([
       db().from('drivers').select('id,full_name,car_number,car_model,status,lat,lng,location_at').neq('status', 'offline').not('lat', 'is', null),
-      db().from('orders').select('id,status,route_id,pickup_lat,pickup_lng,price,passengers,created_at,driver_id').in('status', OPEN)
+      db().from('orders').select('id,status,route_id,pickup_lat,pickup_lng,dest_lat,dest_lng,pickup_name,dest_name,price,passengers,created_at,driver_id').in('status', OPEN),
+      db().from('clients').select('id,full_name,phone,home_lat,home_lng,home_note').not('home_lat', 'is', null).limit(10000),
+      db().from('points').select('*').order('name')
     ]);
-    return { drivers: must(drivers), orders: must(orders) };
+    return {
+      drivers: must(drivers), orders: must(orders), points: must(points),
+      homes: must(homes).map((h) => ({ id: h.id, name: h.full_name || 'Mijoz', phone: h.phone, lat: h.home_lat, lng: h.home_lng, note: h.home_note }))
+    };
+  }
+
+  // ---------------- Bekatlar va manzillar (xaritadan belgilanadi) ----------------
+  if (a === 'points') {
+    const { places } = await refs();
+    if (!b && m === 'GET') return must(await db().from('points').select('*').order('name'));
+    if (!b && m === 'POST') return must(await db().from('points').insert(pointFields(body(req), places)).select('*').single());
+    if (b && m === 'PUT') {
+      const row = must(await db().from('points').update(pointFields(body(req), places)).eq('id', b).select('*').maybeSingle());
+      if (!row) throw httpError(404, 'Nuqta topilmadi');
+      return row;
+    }
+    if (b && m === 'DELETE') { must(await db().from('points').delete().eq('id', b)); return { ok: true }; }
   }
 
   throw httpError(404, 'Topilmadi');
