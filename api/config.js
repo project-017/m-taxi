@@ -18,6 +18,6 @@ module.exports = handler(async (req, res) => {
   } catch (e) {
     out.dbError = e.message;
   }
-  res.setHeader('Cache-Control', 'public, max-age=60');
+  res.setHeader('Cache-Control', out.dbError ? 'no-store' : 'public, max-age=60');
   return out;
 });

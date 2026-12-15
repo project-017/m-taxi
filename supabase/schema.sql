@@ -162,3 +162,12 @@ insert into settings (key, value) values
   ('dispatch', '{"nearest_count": 5, "open_after_seconds": 60, "expire_minutes": 20, "location_fresh_minutes": 30}'),
   ('general',  '{"support_phone": "", "support_username": ""}')
 on conflict (key) do nothing;
+
+-- Yangi Supabase loyihalarida jadvallar avtomatik API'ga ochilmaydi.
+-- Faqat server (service_role) ga ruxsat beramiz; anon/authenticated hech narsa ko'rmaydi.
+grant usage on schema public to service_role;
+grant select, insert, update, delete on all tables in schema public to service_role;
+grant usage, select, update on all sequences in schema public to service_role;
+alter default privileges in schema public grant select, insert, update, delete on tables to service_role;
+alter default privileges in schema public grant usage, select, update on sequences to service_role;
+notify pgrst, 'reload schema';
