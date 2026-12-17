@@ -117,8 +117,13 @@ async function init() {
   const start = homePt() || MUDIN;
   S.pickup = start; S.pickupName = labelFor(start);
   S.routeId = (S.routes.find((r) => r.from_place === placeOf(start)?.id) || S.routes[0] || {}).id;
-  await mountMap(start);
-  drawStatic();
+  // Xarita kutilmaydi: panel darhol chiqadi, xarita yuklangach belgilar chiziladi
+  mountMap(start).then(() => {
+    drawStatic(); drawCars?.();
+    updatePin();
+    if (S.view === 'order') renderOrderMap(true);
+    else if (S.view === 'main') drawRoutePreview();
+  }).catch((e) => console.error('map', e));
 
   if (!S.client.registered) {
     S.reg = { full_name: S.client.full_name || [b.tg.first_name, b.tg.last_name].filter(Boolean).join(' '), phone: S.client.phone || '', home_note: S.client.home_note || '' };

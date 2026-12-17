@@ -31,9 +31,9 @@ const YM = (() => {
     return (loading ||= (async () => {
       for (const lang of ['uz_UZ', 'ru_RU']) {
         try {
-          await addScript(`https://api-maps.yandex.ru/v3/?apikey=${encodeURIComponent(key)}&lang=${lang}`);
+          await timeout(addScript(`https://api-maps.yandex.ru/v3/?apikey=${encodeURIComponent(key)}&lang=${lang}`), 10000);
           if (!window.ymaps3) throw new Error('skript yuklandi, lekin ymaps3 yo\'q');
-          await timeout(window.ymaps3.ready, 15000);
+          await timeout(window.ymaps3.ready, 8000);
           return window.ymaps3;
         } catch (e) {
           note('v3 ' + lang, e);
@@ -51,9 +51,9 @@ const YM = (() => {
     return (loading2 ||= (async () => {
       for (const lang of ['uz_UZ', 'ru_RU']) {
         try {
-          await addScript(`https://api-maps.yandex.ru/2.1/?apikey=${encodeURIComponent(key)}&lang=${lang}`);
+          await timeout(addScript(`https://api-maps.yandex.ru/2.1/?apikey=${encodeURIComponent(key)}&lang=${lang}`), 10000);
           if (!window.ymaps) throw new Error('skript yuklandi, lekin ymaps yo\'q');
-          await timeout(new Promise((res, rej) => window.ymaps.ready(res, rej)), 15000);
+          await timeout(new Promise((res, rej) => window.ymaps.ready(res, rej)), 10000);
           return window.ymaps;
         } catch (e) {
           note('v2.1 ' + lang, e);
@@ -212,9 +212,6 @@ const YM = (() => {
     constructor(ym, map, host, opts) {
       this.ym = ym; this.map = map; this.host = host; this.opts = opts; this.v2 = true; this.tilted = false;
       this.handlers = { click: [], moveend: [], movestart: [], zoom: [] };
-      this.Layout = ym.templateLayoutFactory.createClass('<div></div>', {
-        build() { this.constructor.superclass.build.call(this); const el = this.getData().options.get('mkEl'); if (el) this.getParentElement().appendChild(el); }
-      });
       map.events.add('click', (e) => this._emit('click', from2(e.get('coords'))));
       map.events.add('actionbegin', () => this._emit('movestart'));
       map.events.add('boundschange', (e) => {
@@ -247,8 +244,13 @@ const YM = (() => {
       const shape = anchor === 'bottom'
         ? { type: 'Rectangle', coordinates: [[-22, -48], [22, 4]] }
         : { type: 'Circle', coordinates: [0, 0], radius: 20 };
+      // Har bir belgi uchun o'z maketi: tayyor DOM elementni joylaydi
+      const Layout = this.ym.templateLayoutFactory.createClass('<div class="ym2-mk"></div>', {
+        build() { Layout.superclass.build.call(this); this.getParentElement().firstChild?.appendChild(el); },
+        clear() { el.remove(); Layout.superclass.clear.call(this); }
+      });
       const pm = new this.ym.Placemark(ll2(pt), {}, {
-        iconLayout: this.Layout, iconShape: shape, mkEl: el, zIndex: z, zIndexHover: z,
+        iconLayout: Layout, iconShape: shape, zIndex: z, zIndexHover: z,
         draggable: !!draggable, hasBalloon: false, hasHint: false, openEmptyBalloon: false
       });
       if (onClick) { el.classList.add('clickable'); pm.events.add('click', (e) => { e.stopPropagation?.(); onClick(e); }); }
@@ -295,6 +297,7 @@ const YM = (() => {
 
   // Xarita yaratish. controls: ['zoom','3d','locate'] — o'ng tomondagi tugmalar
   async function create(host, opts = {}) {
+    host.innerHTML = '<div class="map-empty"><div><b>Xarita yuklanmoqda…</b></div></div>';
     const cfg = await getConfig();
     if (!cfg.yandexKey) { placeholder(host, new Error('nokey')); return null; }
     const r = cfg.region || REGION;
