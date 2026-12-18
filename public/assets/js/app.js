@@ -9,6 +9,8 @@ const S = {
   pickup: null, pickupName: '', editPickup: true,
   dest: null, destName: '', routeId: null, pax: 1, comment: '',
   order: null, rate: null, cars: [], skipRate: new Set(),
+  kind: 'me', other: { name: '', phone: '' }, when: null, promo: null,
+  waiting: { free_min: 3, per_min: 0 }, scheduled: [], last: null, reasons: [], chatSeen: 0, chat: null,
   map: null, mk: { points: [], cars: [] }, line: null, routeInfo: null, routeKey: '', tick: 0, moving: false
 };
 
@@ -59,6 +61,34 @@ function estimate(r, pickup, dest) {
   const price = Math.max(r.min_price, Math.round((r.base_price + r.per_km * d) / 1000) * 1000);
   return { km: Math.round(d * 10) / 10, price, from: intra && !dest };
 }
+// Promokod chegirmasi (serverdagi formula bilan bir xil)
+function discountFor(price) {
+  const p = S.promo;
+  if (!p) return 0;
+  const d = p.percent ? Math.round((price * p.percent) / 100 / 500) * 500 : p.amount;
+  return Math.max(0, Math.min(d, price));
+}
+const savedPlaces = () => (Array.isArray(S.client?.places) ? S.client.places : []);
+const pad2 = (n) => String(n).padStart(2, '0');
+// Kutish taymeri: haydovchi yetib kelgandan beri o'tgan vaqt va kutish to'lovi
+function waitInfo(arrivedAt) {
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(arrivedAt)) / 1000));
+  const w = S.waiting || {};
+  const freeSec = (w.free_min || 0) * 60;
+  const paidMin = sec > freeSec && w.per_min ? Math.ceil((sec - freeSec) / 60) : 0;
+  const t = `${pad2(Math.floor(sec / 60))}:${pad2(sec % 60)}`;
+  if (!w.per_min) return { t, text: `Kutish: ${t}` };
+  if (!paidMin) { const left = freeSec - sec; return { t, text: `Bepul kutish: yana ${pad2(Math.floor(left / 60))}:${pad2(left % 60)}` }; }
+  return { t, paid: true, text: `Pullik kutish: +${num(paidMin * w.per_min)} so'm (${t})` };
+}
+function whenLabel(iso) {
+  if (!iso) return 'Hozir';
+  const d = new Date(iso), today = new Date();
+  const tm = new Date(today); tm.setDate(today.getDate() + 1);
+  const day = d.toDateString() === today.toDateString() ? 'Bugun' : d.toDateString() === tm.toDateString() ? 'Ertaga' : `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}`;
+  return `${day} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
 function detectRoute(pickup, dest) {
   const f = placeOf(pickup), t = dest ? placeOf(dest) : f;
   return S.routes.find((r) => r.from_place === f?.id && r.to_place === t?.id) || null;
@@ -101,7 +131,9 @@ async function init() {
   } catch {}
   let b;
   try { b = await api('boot'); } catch (e) { return fatal(e.message); }
-  Object.assign(S, { client: b.client, routes: b.routes, places: b.places, points: b.points, support: b.support || {}, bot: b.bot, cars: b.cars || [], order: b.order, rate: b.rate });
+  Object.assign(S, { client: b.client, routes: b.routes, places: b.places, points: b.points, support: b.support || {}, bot: b.bot, cars: b.cars || [], order: b.order, rate: b.rate,
+    waiting: b.waiting || S.waiting, scheduled: b.scheduled || [], last: b.last || null, reasons: b.reasons || [] });
+  if (S.order?.messages) S.chatSeen = Math.max(0, ...S.order.messages.map((m) => m.id));
   $('#app').innerHTML = `
     <div id="map"></div>
     <div class="topbar">
@@ -132,6 +164,7 @@ async function init() {
   else if (S.rate) show('rate');
   else show('main');
   setInterval(loop, 4000);
+  setInterval(tickWait, 1000);
   document.addEventListener('visibilitychange', () => !document.hidden && loop(true));
 }
 
@@ -278,6 +311,7 @@ function show(view) {
   const prev = S.view;
   S.view = view;
   try { ['main', 'order', 'register', 'rate'].includes(view) ? TG.BackButton.hide() : TG.BackButton.show(); } catch {}
+  if (view !== 'order') closeChat();
   if (view === 'order') { clearTrip(); drawCars(); }
   if (prev === 'order' && view !== 'order') { clearTrip(); S.editPickup = true; }
   if (view === 'main') {
@@ -318,6 +352,7 @@ function renderSheet() {
   else if (v === 'order') el.innerHTML = orderView();
   else if (v === 'rate') el.innerHTML = rateView();
   else if (v === 'profile') el.innerHTML = profileView();
+  else if (v === 'scheduled') el.innerHTML = scheduledView();
   else if (v === 'history') { el.innerHTML = '<div class="loading"><div class="spinner"></div></div>'; historyView(); return; }
   bindSheet();
 }
@@ -354,7 +389,10 @@ function mainView() {
   const destChips = S.points.filter((p) => pointPlace(p) === toPlace).slice(0, 8);
   const h = homePt();
   const ri = S.routeInfo && S.dest ? S.routeInfo : null;
-  return `
+  const disc = est ? discountFor(est.price) : 0;
+  const parcel = S.kind === 'parcel';
+  const who = S.kind === 'other' && S.other.name ? S.other.name : parcel && S.other.name ? S.other.name : '';
+  return `${S.scheduled.length ? `<button class="sched-bar" data-a="scheduled">🕐 Oldindan buyurtmalar: <b>${S.scheduled.length} ta</b><span>${esc(whenLabel(S.scheduled[0].scheduled_at))} ›</span></button>` : ''}
     <div class="addr">
       <button class="addr-row" data-a="pickup"><span class="dot"></span><span class="t"><small>Qayerdan</small><b>${esc(S.pickupName || 'Xaritada belgilang')}</b></span>${S.editPickup ? '' : `<span class="go">${icon('edit')}</span>`}</button>
       <button class="addr-row" data-a="dest"><span class="sq"></span><span class="t"><small>Qayerga</small><b class="${S.dest ? '' : 'ph'}">${esc(S.dest ? S.destName : 'Qayerga borasiz?')}</b></span>${S.dest ? `<span class="go" data-a="clearDest">${icon('x')}</span>` : `<span class="go">${icon('search')}</span>`}</button>
@@ -362,6 +400,8 @@ function mainView() {
     <div class="quick">
       ${h ? `<button class="qchip home ${S.editPickup && km(h, S.pickup) < 0.08 ? 'on' : ''}" data-a="home">${icon('home')} Uyim</button>` : ''}
       <button class="qchip" data-a="locate">${icon('nav')} Men turgan joy</button>
+      ${S.last && !S.dest ? `<button class="qchip" data-a="repeat">🔁 Oxirgi safar</button>` : ''}
+      ${savedPlaces().map((p) => `<button class="qchip fav" data-fav="${esc(p.id)}">⭐ ${esc(p.name)}</button>`).join('')}
       ${destChips.map((p) => `<button class="qchip" data-pt="${p.id}">${KIND_EMOJI[p.kind] || '📍'} ${esc(p.name)}</button>`).join('')}
     </div>
     <div class="tariffs">${S.routes.map((x) => {
@@ -372,11 +412,21 @@ function mainView() {
         <div class="pr">${e.from ? `${num(e.price)} <small>dan</small>` : `${num(e.price)} <small>so'm</small>`}</div></button>`;
     }).join('')}</div>
     ${ri ? `<div class="route-info"><span>${icon('route')} ${ri.km.toFixed(1)} km</span>${ri.min ? `<span>${icon('clock')} ~${ri.min} daqiqa yo'l</span>` : ''}</div>` : ''}
-    <div class="opts">
-      <div class="pax"><button data-a="paxm">−</button><span>${S.pax} kishi</span><button data-a="paxp">+</button></div>
-      <button class="note-btn" data-a="note">${S.comment ? '💬 ' + esc(S.comment) : '💬 Haydovchiga izoh'}</button>
+    <div class="who">
+      <button class="${S.kind === 'me' ? 'on' : ''}" data-kind="me">🙋 O'zim</button>
+      <button class="${S.kind === 'other' ? 'on' : ''}" data-kind="other">👤 Boshqa odam</button>
+      <button class="${parcel ? 'on' : ''}" data-kind="parcel">📦 Pochta</button>
     </div>
-    <button class="cta" id="goBtn" ${r && r.from_place === pickPlace ? '' : 'disabled'}><span>Haydovchi qidirish</span><span class="p">${est ? (est.from ? num(est.price) + ' dan' : som(est.price)) : ''}</span></button>`;
+    ${who ? `<button class="who-info" data-a="whoEdit">${parcel ? '📦 Qabul qiluvchi' : '👤 Yo\'lovchi'}: <b>${esc(who)}</b> · ${fmtPhone(S.other.phone)} <span>${icon('edit')}</span></button>` : ''}
+    <div class="opts">
+      ${parcel ? '' : `<div class="pax"><button data-a="paxm">−</button><span>${S.pax} kishi</span><button data-a="paxp">+</button></div>`}
+      <button class="note-btn" data-a="note">${S.comment ? '💬 ' + esc(S.comment) : parcel ? '💬 Pochta haqida izoh' : '💬 Haydovchiga izoh'}</button>
+    </div>
+    <div class="opts">
+      <button class="opt-btn ${S.when ? 'on' : ''}" data-a="when">🕐 ${esc(whenLabel(S.when))}</button>
+      <button class="opt-btn ${S.promo ? 'on' : ''}" data-a="promo">🎁 ${S.promo ? esc(S.promo.code) + (disc ? ' · −' + num(disc) : '') : 'Promokod'}</button>
+    </div>
+    <button class="cta" id="goBtn" ${r && r.from_place === pickPlace ? '' : 'disabled'}><span>${S.when ? 'Oldindan buyurtma' : parcel ? 'Pochta yuborish' : 'Haydovchi qidirish'}</span><span class="p">${est ? (disc ? `<s>${num(est.price)}</s> ` : '') + (est.from ? num(est.price - disc) + ' dan' : som(est.price - disc)) : ''}</span></button>`;
 }
 
 function destListView() {
@@ -386,6 +436,7 @@ function destListView() {
   return `<div class="sheet-head"><h2>Qayerga borasiz?</h2><button class="xbtn" data-a="back">${icon('x')}</button></div>
     <div class="plist">
       <button class="pitem" data-a="destmap"><span class="ic">🗺</span><span class="t"><b>Xaritadan tanlash</b><small>Manzilni xaritada belgilang</small></span></button>
+      ${savedPlaces().map((p) => `<button class="pitem" data-fav="${esc(p.id)}"><span class="ic">⭐</span><span class="t"><b>${esc(p.name)}</b><small>Saqlangan manzil</small></span></button>`).join('')}
       ${S.places.filter((p) => p.id !== placeOf(S.pickup)?.id).map((p) => `<button class="pitem" data-place="${p.id}"><span class="ic">🏙</span><span class="t"><b>${esc(p.name)}</b><small>Markaz</small></span></button>`).join('')}
       ${sorted.map((p) => `<button class="pitem" data-pt="${p.id}"><span class="ic">${KIND_EMOJI[p.kind] || '📍'}</span><span class="t"><b>${esc(p.name)}</b><small>${esc(POINT_KINDS[p.kind] || '')}${placeById(pointPlace(p)) ? ' · ' + esc(placeById(pointPlace(p)).name) : ''}${p.note ? ' · ' + esc(p.note) : ''}</small></span></button>`).join('')}
     </div>`;
@@ -394,7 +445,7 @@ function destMapView() {
   return `<div class="sheet-head"><h2>Manzilni belgilang</h2><button class="xbtn" data-a="back">${icon('x')}</button></div>
     <p class="lead">Xaritani suring — qora pin borish joyingiz ustida tursin. Bekat belgisini bossangiz ham bo'ladi.</p>
     <div class="addr"><div class="addr-row"><span class="sq"></span><span class="t"><small>Qayerga</small><b>${esc(S.destDraftName || '')}</b></span></div></div>
-    <button class="cta dark" data-a="destOk">${icon('check')} Tayyor</button>`;
+    <div class="acts"><button class="cta ghost" data-a="favSave">⭐ Saqlash</button><button class="cta dark" data-a="destOk">${icon('check')} Tayyor</button></div>`;
 }
 
 // ---------- Buyurtma holati ----------
@@ -407,8 +458,11 @@ function orderView() {
       <div class="r"><span>Qayerdan</span><b>${esc(o.pickup_name || 'Xaritadagi nuqta')}</b></div>
       <div class="r"><span>Qayerga</span><b>${esc(o.dest_name || (r ? placeById(r.to_place)?.name : '') || '—')}</b></div>
       <div class="r"><span>Yo'nalish</span><b>${esc(r?.name || o.route_id)}</b></div>
+      ${o.kind === 'parcel' ? `<div class="r"><span>Turi</span><b>📦 Pochta</b></div><div class="r"><span>Qabul qiluvchi</span><b>${esc(o.recipient_name)} · ${fmtPhone(o.recipient_phone)}</b></div>`
+        : `<div class="r"><span>Yo'lovchilar</span><b>${o.passengers} kishi</b></div>${o.passenger_name ? `<div class="r"><span>Yo'lovchi</span><b>${esc(o.passenger_name)} · ${fmtPhone(o.passenger_phone)}</b></div>` : ''}`}
+      ${o.discount ? `<div class="r"><span>Promokod ${esc(o.promo_code || '')}</span><b>−${som(o.discount)}</b></div>` : ''}
+      ${o.wait_fee ? `<div class="r"><span>Kutish to'lovi</span><b>+${som(o.wait_fee)}</b></div>` : ''}
       <div class="r"><span>Narx (naqd)</span><b>${som(o.price)}</b></div>
-      <div class="r"><span>Yo'lovchilar</span><b>${o.passengers} kishi</b></div>
     </div>`;
   if (o.status === 'searching') {
     return `<div class="search-anim"><div class="radar-sm">${icon('search')}</div><div>
@@ -420,7 +474,8 @@ function orderView() {
   const eta = S.routeInfo?.min || o.eta_min;
   const head = {
     accepted: `<div class="eta"><div><h2>Haydovchi yo'lda</h2><div class="muted small">Sizga qarab kelmoqda</div></div>${eta ? `<span class="big">~${eta} daq</span>` : ''}</div>`,
-    arrived: `<div class="eta"><div><h2>Haydovchi yetib keldi!</h2><div class="muted small">Iltimos, chiqing — sizni kutmoqda</div></div><span class="big">📍</span></div>`,
+    arrived: `<div class="eta"><div><h2>Haydovchi yetib keldi!</h2><div class="muted small">${o.kind === 'parcel' ? 'Pochtani haydovchiga topshiring' : 'Iltimos, chiqing — sizni kutmoqda'}</div></div><span class="big">📍</span></div>
+      <div class="wait-bar ${o.arrived_at && waitInfo(o.arrived_at).paid ? 'paid' : ''}" id="waitT">${o.arrived_at ? esc(waitInfo(o.arrived_at).text) : ''}</div>`,
     ontrip: `<div class="eta"><div><h2>Yo'ldamiz</h2><div class="muted small">Yo'lingiz bexatar bo'lsin!</div></div>${S.routeInfo?.min ? `<span class="big">~${S.routeInfo.min} daq</span>` : ''}</div>`
   }[o.status] || '';
   const stage = { accepted: 1, arrived: 2, ontrip: 3 }[o.status] || 0;
@@ -432,7 +487,11 @@ function orderView() {
         <span class="plate-big">${esc(d.car_number)}</span></div></div>` : ''}
     <div class="acts">
       ${d?.phone ? `<a class="cta dark" href="tel:+998${esc(d.phone)}">${icon('phone')} Qo'ng'iroq</a>` : '<span></span>'}
+      <button class="cta ghost" data-a="chat">💬 Yozish${unread() ? `<i class="badge-dot">${unread()}</i>` : ''}</button>
+    </div>
+    <div class="acts">
       ${o.status !== 'ontrip' ? `<button class="cta red" data-a="cancel">Bekor qilish</button>` : `<button class="cta ghost" data-a="share">${icon('send')} Ulashish</button>`}
+      <button class="cta sos ${o.sos_at ? 'sent' : ''}" data-a="sos">🆘 ${o.sos_at ? 'SOS yuborilgan' : 'SOS'}</button>
     </div>
     ${summary}`;
 }
@@ -477,6 +536,9 @@ function rateView() {
     <p class="lead">${r.drivers ? esc(r.drivers.full_name) + ' · ' + esc(r.drivers.car_number) + ' · ' : ''}${som(r.price)}</p>
     <div class="muted small" style="text-align:center">Haydovchini baholang</div>
     <div class="stars">${[1, 2, 3, 4, 5].map((n) => `<button data-star="${n}">⭐</button>`).join('')}</div>
+    <div class="reasons hidden" id="reasons"><div class="muted small">Nima yoqmadi?</div>
+      <div class="chips">${S.reasons.map((x) => `<button class="rchip" data-reason="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+      <textarea class="input" id="rateNote" rows="2" maxlength="300" placeholder="Izoh (ixtiyoriy)"></textarea></div>
     <button class="cta dark" data-a="rateOk" disabled>Baholash</button>
     <button class="cta ghost" data-a="rateSkip" style="margin-top:8px">Keyinroq</button>`;
 }
@@ -494,23 +556,180 @@ function profileView() {
       <button class="cta ghost" data-a="editHome">${icon('home')} Uy joyi</button>
     </div>
     <button class="cta ghost" data-a="history" style="margin-top:10px">${icon('history')} Buyurtmalar tarixi</button>
+    <div class="sec-h">⭐ Saqlangan manzillar</div>
+    ${savedPlaces().length ? `<div class="plist">${savedPlaces().map((p) => `<div class="pitem"><span class="ic">⭐</span><span class="t"><b>${esc(p.name)}</b><small>${esc(labelFor(p))}</small></span><button class="xbtn" data-favdel="${esc(p.id)}">${icon('trash')}</button></div>`).join('')}</div>`
+      : '<div class="muted small">Manzilni xaritadan tanlaganda «⭐ Saqlash» tugmasini bosing (masalan: Ish, Bozor, Onamning uyi).</div>'}
     ${S.support.support_phone || S.support.support_username ? `<div class="summary"><div class="r"><span>Dispetcher</span><b>
       ${S.support.support_phone ? `<a href="tel:+998${esc(S.support.support_phone)}">${fmtPhone(S.support.support_phone)}</a>` : ''}
       ${S.support.support_username ? `<a href="https://t.me/${esc(S.support.support_username)}">@${esc(S.support.support_username)}</a>` : ''}</b></div></div>` : ''}`;
 }
 
 async function historyView() {
-  const STAT = { searching: '🔎 Qidirilmoqda', accepted: '🚕 Yo\'lda', arrived: '📍 Yetib kelgan', ontrip: '🛣 Safarda', done: '✅ Yakunlangan', cancelled: '❌ Bekor qilingan', expired: '⌛ Topilmagan' };
+  const STAT = { scheduled: '🕐 Rejalashtirilgan', searching: '🔎 Qidirilmoqda', accepted: '🚕 Yo\'lda', arrived: '📍 Yetib kelgan', ontrip: '🛣 Safarda', done: '✅ Yakunlangan', cancelled: '❌ Bekor qilingan', expired: '⌛ Topilmagan' };
   try {
     const list = await api('history');
     if (S.view !== 'history') return;
     $('#sheet').innerHTML = `<div class="sheet-head"><h2>Buyurtmalarim</h2><button class="xbtn" data-a="back">${icon('x')}</button></div>
       <div class="plist">${list.length ? list.map((o) => `<div class="pitem"><span class="ic">${ROUTE_ICON(routeById(o.route_id) || {})}</span>
-        <span class="t"><b>${esc(routeById(o.route_id)?.name || o.route_id)} · ${som(o.price)}</b>
+        <span class="t"><b>${o.kind === 'parcel' ? '📦 ' : ''}${esc(routeById(o.route_id)?.name || o.route_id)} · ${som(o.price)}</b>
         <small>${fmtDT(o.created_at)} · ${STAT[o.status] || o.status}${o.drivers ? ' · ' + esc(o.drivers.full_name) : ''}${o.rating ? ' · ' + '⭐'.repeat(o.rating) : ''}</small></span></div>`).join('')
         : '<div class="empty muted" style="padding:24px;text-align:center">Hali buyurtmalar yo\'q</div>'}</div>`;
     bindSheet();
   } catch (e) { toast(e.message, 'err'); }
+}
+
+function scheduledView() {
+  return `<div class="sheet-head"><h2>Oldindan buyurtmalar</h2><button class="xbtn" data-a="back">${icon('x')}</button></div>
+    <p class="lead">Belgilangan vaqtdan 10 daqiqa oldin haydovchilarga signal yuboriladi. Haydovchi topilgach xabar olasiz.</p>
+    <div class="plist">${S.scheduled.length ? S.scheduled.map((o) => `<div class="pitem"><span class="ic">${o.kind === 'parcel' ? '📦' : '🕐'}</span>
+      <span class="t"><b>${esc(whenLabel(o.scheduled_at))} · ${esc(routeById(o.route_id)?.name || o.route_id)}</b>
+      <small>${esc(o.pickup_name || '')}${o.dest_name ? ' → ' + esc(o.dest_name) : ''} · ${som(o.price)}</small></span>
+      <button class="xbtn" data-schedcancel="${o.id}" aria-label="Bekor qilish">${icon('x')}</button></div>`).join('')
+      : '<div class="muted small" style="padding:16px;text-align:center">Oldindan buyurtmalar yo\'q</div>'}</div>`;
+}
+
+// Kutish taymeri har soniyada yangilanadi
+function tickWait() {
+  const el = $('#waitT');
+  if (!el || !S.order?.arrived_at || S.order.status !== 'arrived') return;
+  const w = waitInfo(S.order.arrived_at);
+  el.textContent = w.text; el.classList.toggle('paid', !!w.paid);
+}
+
+// ---------- Chat ----------
+const unread = () => (S.order?.messages || []).filter((m) => m.sender === 'driver' && m.id > S.chatSeen).length;
+function chatHTML() {
+  const list = S.order?.messages || [];
+  return list.length ? list.map((m) => `<div class="msg ${m.sender === 'client' ? 'me' : ''}"><div>${esc(m.text)}</div><small>${fmtTime(m.created_at)}</small></div>`).join('')
+    : '<div class="muted small" style="text-align:center;padding:18px">Haydovchiga xabar yozing. U ilovada va telefonida ko\'radi.</div>';
+}
+function openChat() {
+  const quick = S.order?.kind === 'parcel' ? ['Pochtani olib chiqyapman', 'Qayerdasiz?', 'Rahmat!'] : ['Chiqyapman', '5 daqiqada chiqaman', 'Qayerdasiz?', 'Darvoza oldida kuting'];
+  const m = modal({
+    title: `💬 ${esc(S.order?.driver?.full_name || 'Haydovchi')}`,
+    body: `<div class="chat" id="chatList">${chatHTML()}</div>
+      <div class="chips" style="margin:10px 0">${quick.map((q) => `<button class="rchip" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+      <form class="chat-in" id="chatForm"><input class="input" id="chatText" maxlength="300" placeholder="Xabar…" autocomplete="off"><button class="btn primary">${icon('send')}</button></form>`,
+    width: 460
+  });
+  S.chat = m;
+  const send = async (text) => {
+    text = text.trim(); if (!text) return;
+    try {
+      const msg = await api(`orders/${S.order.id}/messages`, 'POST', { text });
+      S.order.messages = [...(S.order.messages || []), msg];
+      $('#chatText', m).value = ''; refreshChat(); haptic();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#chatForm', m).onsubmit = (e) => { e.preventDefault(); send($('#chatText', m).value); };
+  $$('[data-q]', m).forEach((b) => (b.onclick = () => send(b.dataset.q)));
+  const close = m.close;
+  m.close = () => { S.chat = null; close(); renderSheet(); };
+  $$('[data-close]', m).forEach((b) => (b.onclick = () => m.close()));
+  refreshChat();
+}
+function refreshChat() {
+  if (!S.chat) return;
+  if (!S.chat.isConnected) { S.chat = null; if (S.view === 'order') renderSheet(); return; }
+  const box = $('#chatList', S.chat);
+  if (!box) return;
+  box.innerHTML = chatHTML();
+  box.scrollTop = box.scrollHeight;
+  S.chatSeen = Math.max(S.chatSeen, ...(S.order?.messages || []).map((x) => x.id), 0);
+}
+function closeChat() { if (S.chat) { const m = S.chat; S.chat = null; try { m.remove(); } catch {} } }
+
+// ---------- SOS ----------
+function openSos() {
+  const sp = S.support.support_phone;
+  const m = modal({
+    title: '🆘 Favqulodda yordam',
+    body: `<p class="small muted" style="margin-top:0">Xavf sezsangiz, darhol qo'ng'iroq qiling. «Dispetcherga signal» tugmasi buyurtma va haydovchi ma'lumotlarini dispetcherga yuboradi.</p>
+      <div class="stack">
+        <a class="cta red" href="tel:102">🚓 Militsiya — 102</a>
+        <a class="cta red" href="tel:103">🚑 Tez yordam — 103</a>
+        ${sp ? `<a class="cta ghost" href="tel:+998${esc(sp)}">${icon('phone')} Dispetcher — ${fmtPhone(sp)}</a>` : ''}
+        <button class="cta dark" data-sos>${S.order?.sos_at ? 'Signal yuborilgan — qayta yuborish' : 'Dispetcherga signal yuborish'}</button>
+      </div>`,
+    width: 420
+  });
+  $('[data-sos]', m).onclick = async () => {
+    try { await api(`orders/${S.order.id}/sos`, 'POST'); S.order.sos_at = new Date().toISOString(); haptic('ok'); toast('Signal dispetcherga yuborildi'); m.close(); renderSheet(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+// ---------- Kim uchun / vaqt / promokod ----------
+function askOther(kind) {
+  const parcel = kind === 'parcel';
+  const m = modal({
+    title: parcel ? '📦 Pochta yuborish' : '👤 Boshqa odamga taksi',
+    body: `<p class="small muted" style="margin-top:0">${parcel ? 'Haydovchi pochtani sizdan olib, qabul qiluvchiga topshiradi. Yo\'lovchi olinmaydi.' : 'Haydovchi yo\'lovchiga qo\'ng\'iroq qiladi. Holat haqidagi xabarlar sizga keladi.'}</p>
+      <div class="stack">
+        <div class="field"><label>${parcel ? 'Qabul qiluvchi ismi' : 'Yo\'lovchi ismi'}</label><input class="input" id="oName" maxlength="60" value="${esc(S.other.name)}"></div>
+        <div class="field"><label>Telefon raqami</label><div class="phone-in"><span>+998</span><input class="input" id="oPhone" inputmode="numeric" placeholder="90 123 45 67" value="${esc(fmtLocal(S.other.phone))}"></div></div>
+      </div>`,
+    foot: '<button class="btn" data-close>Bekor</button><button class="btn primary" data-ok>Tayyor</button>',
+    width: 420
+  });
+  $('[data-ok]', m).onclick = () => {
+    const name = $('#oName', m).value.trim(), phone = $('#oPhone', m).value.replace(/\D/g, '').slice(-9);
+    if (name.length < 2) return toast('Ismni yozing', 'err');
+    if (phone.length !== 9) return toast('Telefon raqamni to\'liq kiriting', 'err');
+    S.other = { name, phone }; S.kind = kind; m.close(); haptic(); renderSheet();
+  };
+}
+function askWhen() {
+  const minD = new Date(Date.now() + 20 * 60000), maxD = new Date(Date.now() + 7 * 86400e3);
+  const loc = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const cur = S.when ? new Date(S.when) : new Date(Math.ceil((Date.now() + 60 * 60000) / 900000) * 900000);
+  const m = modal({
+    title: '🕐 Qachon kerak?',
+    body: `<p class="small muted" style="margin-top:0">Oldindan buyurtma: belgilangan vaqtdan 10 daqiqa oldin haydovchilarga signal boradi.</p>
+      <input class="input" type="datetime-local" id="whenIn" min="${loc(minD)}" max="${loc(maxD)}" value="${loc(cur)}" step="300">`,
+    foot: '<button class="btn" data-now>Hozir</button><button class="btn primary" data-ok>Tayyor</button>',
+    width: 420
+  });
+  $('[data-now]', m).onclick = () => { S.when = null; m.close(); renderSheet(); };
+  $('[data-ok]', m).onclick = () => {
+    const d = new Date($('#whenIn', m).value);
+    if (isNaN(d)) return toast('Vaqtni tanlang', 'err');
+    if (d - Date.now() < 15 * 60000) return toast('Kamida 15 daqiqa keyingi vaqtni tanlang', 'err');
+    if (d - Date.now() > 7 * 86400e3) return toast('Ko\'pi bilan 7 kun oldin buyurtma beriladi', 'err');
+    S.when = d.toISOString(); m.close(); haptic(); renderSheet();
+  };
+}
+function askPromo() {
+  const m = modal({
+    title: '🎁 Promokod',
+    body: `<input class="input" id="promoIn" maxlength="20" placeholder="Masalan: YANGI" value="${esc(S.promo?.code || '')}" style="text-transform:uppercase">`,
+    foot: `${S.promo ? '<button class="btn" data-del>Olib tashlash</button>' : ''}<button class="btn primary" data-ok>Qo'llash</button>`,
+    width: 380
+  });
+  $('[data-del]', m) && ($('[data-del]', m).onclick = () => { S.promo = null; m.close(); renderSheet(); });
+  $('[data-ok]', m).onclick = async () => {
+    const code = $('#promoIn', m).value.trim().toUpperCase();
+    if (!code) return toast('Promokodni yozing', 'err');
+    try {
+      const r = await api('quote', 'POST', { route_id: S.routeId, pickup: S.pickup, dest: S.dest, promo: code });
+      S.promo = r.promo; haptic('ok'); toast(`Promokod qabul qilindi: −${num(r.discount)} so'm`); m.close(); renderSheet();
+    } catch (e) { haptic('err'); toast(e.message, 'err'); }
+  };
+}
+async function saveFav(pt) {
+  const m = modal({
+    title: '⭐ Manzilni saqlash',
+    body: `<div class="chips" style="margin-bottom:10px">${['Ish', 'Bozor', 'Maktab', 'Shifoxona', 'Onamning uyi'].map((x) => `<button class="rchip" data-n="${x}">${x}</button>`).join('')}</div>
+      <input class="input" id="favName" maxlength="30" placeholder="Nomi">`,
+    foot: '<button class="btn primary" data-ok>Saqlash</button>', width: 400
+  });
+  $$('[data-n]', m).forEach((b) => (b.onclick = () => { $('#favName', m).value = b.dataset.n; }));
+  $('[data-ok]', m).onclick = async () => {
+    const name = $('#favName', m).value.trim();
+    if (!name) return toast('Nomini yozing', 'err');
+    try { S.client.places = await api('places', 'POST', { name, lat: pt.lat, lng: pt.lng }); m.close(); haptic('ok'); toast(`«${name}» saqlandi`); renderSheet(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
 }
 
 // ====================== Harakatlar ======================
@@ -572,6 +791,38 @@ function bindSheet() {
     const p = S.points.find((x) => String(x.id) === b.dataset.pt);
     if (p) chooseDest(p, p.name);
   });
+  on('[data-fav]', (b) => {
+    const p = savedPlaces().find((x) => x.id === b.dataset.fav);
+    if (p) chooseDest(p, p.name);
+  });
+  on('[data-favdel]', async (b) => {
+    try { S.client.places = await api('places/' + b.dataset.favdel, 'DELETE'); toast('O\'chirildi'); renderSheet(); } catch (e) { toast(e.message, 'err'); }
+  });
+  on('[data-a="favSave"]', () => saveFav(S.map ? S.map.center() : S.destDraft));
+  on('[data-a="repeat"]', () => {
+    const l = S.last; if (!l) return;
+    const pk = { lat: l.pickup_lat, lng: l.pickup_lng };
+    S.editPickup = true; S.mk.pickup?.remove(); S.mk.pickup = null;
+    S.pickup = pk; S.pickupName = l.pickup_name || labelFor(pk); S.routeId = l.route_id; S.pax = l.passengers || 1;
+    if (l.dest_lat != null) chooseDest({ lat: l.dest_lat, lng: l.dest_lng }, l.dest_name || null);
+    else { S.map?.setView(pk, 16); show('main'); }
+  });
+  on('[data-kind]', (b) => {
+    const k = b.dataset.kind;
+    if (k === 'me') { S.kind = 'me'; renderSheet(); return; }
+    askOther(k);
+  });
+  on('[data-a="whoEdit"]', () => askOther(S.kind));
+  on('[data-a="when"]', () => askWhen());
+  on('[data-a="promo"]', () => askPromo());
+  on('[data-a="scheduled"]', () => show('scheduled'));
+  on('[data-schedcancel]', async (b) => {
+    if (!(await confirmBox('Oldindan buyurtma bekor qilinsinmi?', { ok: 'Bekor qilish', danger: true }))) return;
+    try { await api(`orders/${b.dataset.schedcancel}/cancel`, 'POST'); S.scheduled = S.scheduled.filter((x) => String(x.id) !== b.dataset.schedcancel); toast('Bekor qilindi'); renderSheet(); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+  on('[data-a="chat"]', () => openChat());
+  on('[data-a="sos"]', () => openSos());
   on('[data-place]', (b) => { const p = placeById(b.dataset.place); if (p) chooseDest(p, p.name + ' markazi'); });
   on('[data-a="destmap"]', () => show('destmap'));
   on('[data-a="destOk"]', () => { const c = S.map ? S.map.center() : S.destDraft; chooseDest(c, labelFor(c)); });
@@ -613,9 +864,17 @@ function bindSheet() {
 
   // Baholash
   let stars = 0;
-  on('[data-star]', (b) => { stars = Number(b.dataset.star); $$('[data-star]', el).forEach((x) => x.classList.toggle('on', Number(x.dataset.star) <= stars)); $('[data-a="rateOk"]', el).disabled = false; haptic(); });
+  const reasons = new Set();
+  on('[data-star]', (b) => {
+    stars = Number(b.dataset.star); $$('[data-star]', el).forEach((x) => x.classList.toggle('on', Number(x.dataset.star) <= stars));
+    $('[data-a="rateOk"]', el).disabled = false; $('#reasons', el)?.classList.toggle('hidden', stars >= 5); haptic();
+  });
+  on('[data-reason]', (b) => { const r = b.dataset.reason; reasons.has(r) ? reasons.delete(r) : reasons.add(r); b.classList.toggle('on', reasons.has(r)); haptic(); });
   on('[data-a="rateOk"]', async () => {
-    try { await api(`orders/${S.rate.id}/rate`, 'POST', { rating: stars }); haptic('ok'); toast('Rahmat! Bahoingiz qabul qilindi'); } catch (e) { toast(e.message, 'err'); }
+    try {
+      await api(`orders/${S.rate.id}/rate`, 'POST', { rating: stars, reasons: stars < 5 ? [...reasons] : [], comment: stars < 5 ? ($('#rateNote', el)?.value || '') : '' });
+      haptic('ok'); toast('Rahmat! Bahoingiz qabul qilindi');
+    } catch (e) { toast(e.message, 'err'); }
     S.rate = null; show('main');
   });
   on('[data-a="rateSkip"]', () => { S.skipRate.add(S.rate.id); S.rate = null; show('main'); });
@@ -650,11 +909,22 @@ async function order(btn) {
   try {
     const res = await api('orders', 'POST', {
       route_id: r.id, pickup: S.pickup, pickup_name: S.pickupName, dest: S.dest, dest_name: S.dest ? S.destName : '',
-      pax: S.pax, comment: S.comment
+      pax: S.pax, comment: S.comment,
+      kind: S.kind === 'parcel' ? 'parcel' : 'ride', other: S.kind !== 'me' ? S.other : null,
+      scheduled_at: S.when, promo: S.promo?.code || ''
     });
     haptic('ok');
-    S.order = { ...res.order, offered: res.sent, driver: null };
-    S.comment = '';
+    S.comment = ''; S.promo = null; S.kind = 'me'; S.other = { name: '', phone: '' };
+    if (res.order.status === 'scheduled') {
+      S.scheduled = [...S.scheduled, res.order].sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
+      toast(`Oldindan buyurtma qabul qilindi: ${whenLabel(S.when)}`);
+      S.when = null; btn.disabled = false;
+      S.dest = null; S.destName = ''; S.editPickup = true;
+      show('scheduled');
+      return;
+    }
+    S.order = { ...res.order, offered: res.sent, driver: null, messages: [] };
+    S.chatSeen = 0;
     show('order');
   } catch (e) {
     haptic('err'); toast(e.message, 'err'); btn.disabled = false;
@@ -674,10 +944,19 @@ async function loop(force) {
     const prev = S.order;
     S.order = st.order;
     S.cars = st.cars || [];
+    if (st.scheduled) {
+      const before = S.scheduled.length;
+      S.scheduled = st.scheduled;
+      if (S.view === 'scheduled' || (S.view === 'main' && before !== S.scheduled.length)) renderSheet();
+    }
+    // Yangi chat xabarlari
+    const newMsgs = (st.order?.messages || []).filter((m) => m.sender === 'driver' && m.id > S.chatSeen && !(prev?.messages || []).some((x) => x.id === m.id));
+    if (newMsgs.length && !S.chat?.isConnected) { haptic('ok'); toast('💬 Haydovchi: ' + newMsgs[newMsgs.length - 1].text); }
+    refreshChat();
     if (st.order) {
       const changed = !prev || prev.id !== st.order.id || prev.status !== st.order.status;
       if (changed && prev && prev.status !== st.order.status) { haptic('ok'); if (st.order.status === 'accepted') toast('Haydovchi topildi! 🚕'); if (st.order.status === 'arrived') toast('Haydovchi yetib keldi!'); }
-      if (S.view !== 'order' && ['main', 'rate', 'dest', 'destmap'].includes(S.view)) show('order');
+      if (S.view !== 'order' && ['main', 'rate', 'dest', 'destmap', 'scheduled'].includes(S.view)) show('order');
       else if (S.view === 'order') {
         if (changed) { clearTrip(); renderOrderMap(true); } else renderOrderMap(false);
         renderSheet();

@@ -5,7 +5,7 @@ const S = { section: 'dashboard', timers: [], routes: [], places: [], map: null 
 
 const SECTIONS = [
   ['Asosiy', [['dashboard', 'Boshqaruv paneli', 'dashboard'], ['map', 'Jonli xarita', 'map'], ['points', 'Bekatlar va manzillar', 'pin']]],
-  ['Boshqaruv', [['drivers', 'Taksilar', 'car'], ['orders', 'Buyurtmalar', 'receipt'], ['clients', 'Mijozlar', 'users']]],
+  ['Boshqaruv', [['drivers', 'Taksilar', 'car'], ['orders', 'Buyurtmalar', 'receipt'], ['clients', 'Mijozlar', 'users'], ['promos', 'Promokodlar', 'gift']]],
   ['Sozlamalar', [['bot', 'Mijoz boti', 'bot'], ['prices', 'Masofa narxlari', 'route'], ['subscription', 'Abonent taksi', 'wallet'], ['account', 'Admin sozlamalari', 'cog']]]
 ];
 const routeName = (id) => S.routes.find((r) => r.id === id)?.name || id;
@@ -80,6 +80,42 @@ async function boot() {
   window.onhashchange = go;
   go();
   refreshCount(); setInterval(refreshCount, 30000);
+  checkAlerts(); setInterval(checkAlerts, 10000);
+}
+
+// ---------- SOS signallari (har 10 soniyada) ----------
+const seenAlerts = new Set();
+async function checkAlerts() {
+  let list;
+  try { list = await api('alerts'); } catch { return; }
+  let box = $('#sosBox');
+  if (!list.length) { box?.remove(); return; }
+  if (!box) { box = document.createElement('div'); box.id = 'sosBox'; box.className = 'sos-box'; document.body.appendChild(box); }
+  const fresh = list.some((a) => !seenAlerts.has(a.id));
+  list.forEach((a) => seenAlerts.add(a.id));
+  box.innerHTML = list.map((a) => `<div class="sos-item">
+    <div class="sos-ic">🆘</div>
+    <div class="grow"><b>SOS · buyurtma #${a.id}</b> <span class="small">${ago(a.sos_at)}</span>
+      <div class="small">Mijoz: <b>${esc(a.clients?.full_name || '—')}</b> ${a.clients?.phone ? `<a href="tel:+998${esc(a.clients.phone)}">${fmtPhone(a.clients.phone)}</a>` : ''}</div>
+      ${a.drivers ? `<div class="small">Haydovchi: <b>${esc(a.drivers.full_name)}</b> <span class="plate">${esc(a.drivers.car_number)}</span> <a href="tel:+998${esc(a.drivers.phone)}">${fmtPhone(a.drivers.phone)}</a></div>` : ''}
+      <div class="small">${esc(routeName(a.route_id))} · ${badge(ORDER_STATUS, a.status)}
+        ${a.drivers?.lat != null ? ` · <a target="_blank" rel="noopener" href="https://yandex.uz/maps/?pt=${a.drivers.lng},${a.drivers.lat}&z=16&l=map">Mashina joylashuvi</a>` : ''}</div></div>
+    <button class="btn sm" data-resolve="${a.id}">Hal qilindi</button></div>`).join('');
+  $$('[data-resolve]', box).forEach((b) => (b.onclick = async () => {
+    try { await api(`orders/${b.dataset.resolve}/sos-resolve`, 'POST'); toast('Belgilandi'); checkAlerts(); } catch (e) { toast(e.message, 'err'); }
+  }));
+  if (fresh) sosBeep();
+}
+function sosBeep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)(), t = ctx.currentTime;
+    [0, 0.3, 0.6, 0.9].forEach((dt, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'square'; o.frequency.value = i % 2 ? 1300 : 900; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.0001, t + dt); g.gain.exponentialRampToValueAtTime(0.2, t + dt + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.25);
+      o.start(t + dt); o.stop(t + dt + 0.27);
+    });
+  } catch {}
 }
 
 async function refreshCount() {
@@ -345,14 +381,20 @@ function ordersTable(list, compact) {
     <td class="mono"><b>${o.id}</b></td>
     <td class="nowrap small">${fmtDT(o.created_at)}${compact ? `<div class="faint tiny">${ago(o.created_at)}</div>` : ''}</td>
     <td><b>${esc(o.clients?.full_name || '—')}</b><div class="small faint nowrap">${fmtPhone(o.clients?.phone)}</div></td>
-    <td class="nowrap">${esc(routeName(o.route_id))}<div class="small faint">${o.passengers} kishi${Number(o.distance_km) ? ' · ' + o.distance_km + ' km' : ''}</div></td>
+    <td class="nowrap">${esc(routeName(o.route_id))}<div class="small faint">${o.kind === 'parcel' ? '📦 Pochta' : o.passengers + ' kishi'}${Number(o.distance_km) ? ' · ' + o.distance_km + ' km' : ''}</div>${orderExtras(o)}</td>
     <td>${o.drivers ? `${esc(o.drivers.full_name)}<div><span class="plate">${esc(o.drivers.car_number)}</span></div>` : '<span class="faint">—</span>'}</td>
-    <td class="nowrap"><b>${som(o.price)}</b></td>
-    <td>${badge(ORDER_STATUS, o.status)}${o.rating ? `<div class="tiny" style="margin-top:3px">${'⭐'.repeat(o.rating)}</div>` : ''}</td>
+    <td class="nowrap"><b>${som(o.price)}</b>${o.discount ? `<div class="tiny faint">🎁 ${esc(o.promo_code || '')} −${num(o.discount)}</div>` : ''}${o.wait_fee ? `<div class="tiny faint">⏱ kutish +${num(o.wait_fee)}</div>` : ''}</td>
+    <td>${badge(ORDER_STATUS, o.status)}${o.status === 'scheduled' && o.scheduled_at ? `<div class="tiny" style="margin-top:3px">🕐 ${fmtDT(o.scheduled_at)}</div>` : ''}${o.sos_at ? `<div class="tiny" style="margin-top:3px;color:var(--red);font-weight:700">🆘 SOS ${o.sos_resolved_at ? '(hal qilingan)' : ''}</div>` : ''}${o.rating ? `<div class="tiny" style="margin-top:3px">${'⭐'.repeat(o.rating)}</div>` : ''}${o.rating_reasons?.length ? `<div class="tiny faint" style="max-width:180px">${o.rating_reasons.map(esc).join(', ')}</div>` : ''}${o.rating_comment ? `<div class="tiny" style="max-width:180px">«${esc(o.rating_comment)}»</div>` : ''}</td>
     <td><div class="td-actions">
       <a class="btn sm icon-only" title="Xaritada ko'rish" target="_blank" rel="noopener" href="https://yandex.uz/maps/?pt=${o.pickup_lng},${o.pickup_lat}&z=16&l=map">${icon('pin')}</a>
-      ${['searching', 'accepted', 'arrived', 'ontrip'].includes(o.status) ? `<button class="btn sm danger" data-cancel="${o.id}">Bekor</button>` : ''}
+      ${['scheduled', 'searching', 'accepted', 'arrived', 'ontrip'].includes(o.status) ? `<button class="btn sm danger" data-cancel="${o.id}">Bekor</button>` : ''}
     </div></td></tr>`).join('')}</tbody></table></div>`;
+}
+function orderExtras(o) {
+  const t = [];
+  if (o.passenger_name) t.push(`👤 Yo'lovchi: ${esc(o.passenger_name)} ${fmtPhone(o.passenger_phone)}`);
+  if (o.kind === 'parcel') t.push(`📦 Qabul qiluvchi: ${esc(o.recipient_name)} ${fmtPhone(o.recipient_phone)}`);
+  return t.map((x) => `<div class="tiny" style="white-space:normal;max-width:220px">${x}</div>`).join('');
 }
 function bindOrderActions(after) {
   $$('[data-cancel]').forEach((b) => (b.onclick = async () => {
@@ -362,11 +404,11 @@ function bindOrderActions(after) {
 }
 VIEWS.orders = async function () {
   let filter = 'active';
-  const F = { active: 'Faol', '': 'Barchasi', done: 'Yakunlangan', cancelled: 'Bekor qilingan', expired: 'Topilmagan' };
+  const F = { active: 'Faol', scheduled: 'Oldindan', '': 'Barchasi', done: 'Yakunlangan', cancelled: 'Bekor qilingan', expired: 'Topilmagan', low: 'Past baholar', sos: 'SOS' };
   const draw = async () => {
     const list = await api('orders?status=' + filter);
     if (S.section !== 'orders') return;
-    page().innerHTML = head('Buyurtmalar', 'Telegram bot orqali kelgan buyurtmalar (oxirgi 300 ta)') +
+    page().innerHTML = head('Buyurtmalar', 'Mini App va bot orqali kelgan buyurtmalar (oxirgi 300 ta)') +
       `<div class="toolbar"><div class="seg">${Object.entries(F).map(([k, v]) => `<button data-f="${k}" class="${filter === k ? 'on' : ''}">${v}</button>`).join('')}</div>
        <span class="small faint">${list.length} ta</span></div>
       <div class="card">${ordersTable(list)}</div>`;
@@ -375,6 +417,59 @@ VIEWS.orders = async function () {
   };
   await draw();
   every(15000, draw);
+};
+
+// ---------- Promokodlar ----------
+VIEWS.promos = async function () {
+  const list = await api('promos');
+  const st = (p) => (!p.active ? ['O\'chirilgan', 'plain'] : p.expires_at && new Date(p.expires_at) < new Date() ? ['Muddati tugagan', 'red'] : p.max_uses != null && p.uses >= p.max_uses ? ['Limit tugagan', 'red'] : ['Faol', 'green']);
+  page().innerHTML = head('Promokodlar', 'Mijoz buyurtma berishda promokod kiritsa, narxdan chegirma qilinadi. Chegirma haydovchi oladigan narxdan ayiriladi.',
+    `<button class="btn primary" id="addPromo">${icon('plus')} Yangi promokod</button>`) + `
+  <div class="card"><div class="table-wrap">${list.length ? `<table><thead><tr><th>Kod</th><th>Chegirma</th><th>Foydalanildi</th><th>Bitta mijozga</th><th>Muddat</th><th>Holat</th><th></th></tr></thead><tbody>
+  ${list.map((p) => { const [t, c] = st(p); return `<tr>
+    <td><b class="mono">${esc(p.code)}</b>${p.note ? `<div class="small faint">${esc(p.note)}</div>` : ''}</td>
+    <td class="nowrap"><b>${p.percent ? p.percent + '%' : som(p.amount)}</b></td>
+    <td class="nowrap">${p.uses}${p.max_uses != null ? ' / ' + p.max_uses : ''} <div class="small faint">jami −${som(p.total)}</div></td>
+    <td>${p.per_client} marta</td>
+    <td class="nowrap small">${p.expires_at ? fmtDT(p.expires_at) : 'Cheksiz'}</td>
+    <td><span class="badge ${c}">${t}</span></td>
+    <td><div class="td-actions"><button class="btn sm" data-toggle="${esc(p.code)}">${p.active ? 'O\'chirish' : 'Yoqish'}</button><button class="btn sm danger icon-only" data-del="${esc(p.code)}" title="O'chirib tashlash">${icon('trash')}</button></div></td>
+  </tr>`; }).join('')}</tbody></table>` : `<div class="empty"><div class="big">🎁</div>Hali promokodlar yo'q. Masalan, yangi mijozlar uchun «YANGI» — 5 000 so'm chegirma yarating.</div>`}</div></div>`;
+  $('#addPromo').onclick = () => {
+    const m = modal({
+      title: 'Yangi promokod',
+      body: `<div class="form-grid">
+        <div class="field"><label>Kod</label><input class="input mono" id="pCode" placeholder="YANGI" maxlength="20" style="text-transform:uppercase"></div>
+        <div class="field"><label>Turi</label><select class="input" id="pType"><option value="amount">So'mda</option><option value="percent">Foizda</option></select></div>
+        <div class="field"><label>Chegirma</label><input class="input" type="number" min="0" id="pVal" value="5000"></div>
+        <div class="field"><label>Jami necha marta (bo'sh — cheksiz)</label><input class="input" type="number" min="1" id="pMax"></div>
+        <div class="field"><label>Bitta mijoz necha marta</label><input class="input" type="number" min="1" id="pPer" value="1"></div>
+        <div class="field"><label>Amal qilish muddati (ixtiyoriy)</label><input class="input" type="datetime-local" id="pExp"></div>
+        <div class="field" style="grid-column:1/-1"><label>Izoh</label><input class="input" id="pNote" maxlength="120" placeholder="Masalan: yangi mijozlar uchun"></div>
+      </div>`,
+      foot: '<button class="btn" data-close>Bekor</button><button class="btn primary" data-ok>Yaratish</button>', width: 560
+    });
+    $('#pType', m).onchange = () => { $('#pVal', m).value = $('#pType', m).value === 'percent' ? 10 : 5000; };
+    $('[data-ok]', m).onclick = async () => {
+      const pct = $('#pType', m).value === 'percent', v = Number($('#pVal', m).value);
+      try {
+        await api('promos', 'POST', {
+          code: $('#pCode', m).value, amount: pct ? 0 : v, percent: pct ? v : 0,
+          max_uses: $('#pMax', m).value, per_client: Number($('#pPer', m).value) || 1,
+          expires_at: $('#pExp', m).value ? new Date($('#pExp', m).value).toISOString() : null, note: $('#pNote', m).value
+        });
+        m.close(); toast('Promokod yaratildi'); VIEWS.promos();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  };
+  $$('[data-toggle]').forEach((b) => (b.onclick = async () => {
+    const p = list.find((x) => x.code === b.dataset.toggle);
+    try { await api('promos/' + encodeURIComponent(p.code), 'PATCH', { active: !p.active }); VIEWS.promos(); } catch (e) { toast(e.message, 'err'); }
+  }));
+  $$('[data-del]').forEach((b) => (b.onclick = async () => {
+    if (!(await confirmBox(`«${b.dataset.del}» promokodi o'chirilsinmi? Avvalgi buyurtmalardagi chegirmalar saqlanib qoladi.`, { ok: 'O\'chirish', danger: true }))) return;
+    try { await api('promos/' + encodeURIComponent(b.dataset.del), 'DELETE'); toast('O\'chirildi'); VIEWS.promos(); } catch (e) { toast(e.message, 'err'); }
+  }));
 };
 
 // ---------- Mijozlar ----------
@@ -496,7 +591,7 @@ const priceFor = (r, km) => Math.max(r.min_price, Math.round((r.base_price + r.p
 
 VIEWS.prices = async function () {
   const data = await api('routes');
-  const routes = data.routes.map((r) => ({ ...r })), places = data.places.map((p) => ({ ...p })), dispatch = { ...data.dispatch };
+  const routes = data.routes.map((r) => ({ ...r })), places = data.places.map((p) => ({ ...p })), dispatch = { ...data.dispatch }, waiting = { free_min: 3, per_min: 500, ...(data.waiting || {}) };
   const placeName = (id) => places.find((p) => p.id === id)?.name || id;
   const centerKm = (r) => { const a = places.find((p) => p.id === r.from_place), b = places.find((p) => p.id === r.to_place); return a && b ? roadKm(a, b) : 0; };
 
@@ -529,6 +624,11 @@ VIEWS.prices = async function () {
       </div>
     </div>
   </div>
+  <div class="card" style="margin-top:14px"><div class="card-head"><h3>⏱ Kutish to'lovi</h3><span class="small faint">Haydovchi yetib kelgandan keyin</span></div>
+    <div class="form-grid">
+      <div class="field"><label>Bepul kutish (daqiqa)</label><input class="input" type="number" min="0" max="60" data-w="free_min" value="${waiting.free_min}"><span class="hint">Shu vaqt ichida mijoz chiqsa, qo'shimcha to'lov yo'q</span></div>
+      <div class="field"><label>Keyingi har daqiqa (so'm)</label><input class="input" type="number" min="0" step="100" data-w="per_min" value="${waiting.per_min}"><span class="hint">0 — kutish to'lovi o'chirilgan. Safar boshlanganda narxga avtomatik qo'shiladi</span></div>
+    </div></div>
   <div class="card" style="margin-top:14px"><div class="card-head"><h3>Manzil nuqtalari (markazlar)</h3><span class="small faint">Shaharlararo masofa shu nuqtagacha hisoblanadi</span></div>
     <div class="table-wrap"><table><thead><tr><th>Nuqta</th><th>Kenglik (lat)</th><th>Uzunlik (lng)</th><th></th></tr></thead><tbody>
     ${places.map((p, i) => `<tr><td><b>${esc(p.name)}</b></td>
@@ -552,13 +652,14 @@ VIEWS.prices = async function () {
   $$('.switch[data-i]').forEach((sw) => (sw.onclick = () => { const r = routes[sw.dataset.i]; r.active = !r.active; sw.classList.toggle('on', r.active); }));
   $$('input[data-p]').forEach((inp) => (inp.oninput = () => { places[inp.dataset.p][inp.dataset.k] = Number(inp.value); preview(); }));
   $$('input[data-d]').forEach((inp) => (inp.oninput = () => { dispatch[inp.dataset.d] = Number(inp.value); }));
+  $$('input[data-w]').forEach((inp) => (inp.oninput = () => { waiting[inp.dataset.w] = Number(inp.value); }));
   $('#cr').onchange = preview; $('#ckm').oninput = preview;
   $('#cr').value = String(Math.max(0, routes.findIndex((r) => r.from_place !== r.to_place)));
   $('#ckm').value = Math.round(centerKm(routes[$('#cr').value]) * 2) / 2 || 5;
   preview();
   $('#save').onclick = async () => {
     try {
-      const r = await api('routes', 'PUT', { routes, places, dispatch });
+      const r = await api('routes', 'PUT', { routes, places, dispatch, waiting });
       S.routes = r.routes; S.places = r.places;
       toast('Narxlar saqlandi');
     } catch (e) { toast(e.message, 'err'); }

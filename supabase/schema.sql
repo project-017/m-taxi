@@ -151,6 +151,57 @@ create table if not exists points (
 );
 
 -- ---------------------------------------------------------------------
+-- 3-versiya: oldindan buyurtma, pochta, boshqa odamga taksi, chat,
+-- saqlangan manzillar, kutish to'lovi, promokod, baho sababi va SOS
+-- ---------------------------------------------------------------------
+alter table orders drop constraint if exists orders_status_check;
+alter table orders add constraint orders_status_check
+  check (status in ('scheduled','searching','accepted','arrived','ontrip','done','cancelled','expired'));
+alter table orders add column if not exists kind            text not null default 'ride';  -- ride | parcel
+alter table orders add column if not exists passenger_name  text not null default '';      -- boshqa odam uchun taksi
+alter table orders add column if not exists passenger_phone text not null default '';
+alter table orders add column if not exists recipient_name  text not null default '';      -- pochta qabul qiluvchisi
+alter table orders add column if not exists recipient_phone text not null default '';
+alter table orders add column if not exists scheduled_at    timestamptz;                   -- oldindan buyurtma vaqti
+alter table orders add column if not exists wait_fee        integer not null default 0;    -- kutish to'lovi (narxga qo'shilgan)
+alter table orders add column if not exists promo_code      text;
+alter table orders add column if not exists discount        integer not null default 0;    -- chegirma (narxdan ayirilgan)
+alter table orders add column if not exists rating_reasons  text[] not null default '{}';
+alter table orders add column if not exists rating_comment  text not null default '';
+alter table orders add column if not exists sos_at          timestamptz;
+alter table orders add column if not exists sos_resolved_at timestamptz;
+create index if not exists orders_scheduled_idx on orders(scheduled_at) where status = 'scheduled';
+
+-- Mijozning saqlangan manzillari: [{id, name, lat, lng}]
+alter table clients add column if not exists places jsonb not null default '[]'::jsonb;
+
+-- Mijoz va haydovchi o'rtasidagi chat
+create table if not exists order_messages (
+  id          bigserial primary key,
+  order_id    bigint not null references orders(id) on delete cascade,
+  sender      text not null check (sender in ('client','driver')),
+  text        text not null,
+  created_at  timestamptz not null default now()
+);
+create index if not exists order_messages_idx on order_messages(order_id, id);
+
+-- Promokodlar
+create table if not exists promos (
+  code        text primary key,               -- katta harflarda, masalan YANGI
+  amount      integer not null default 0,     -- so'mda chegirma
+  percent     integer not null default 0,     -- yoki foizda (0-100)
+  max_uses    integer,                        -- jami necha marta (bo'sh = cheksiz)
+  per_client  integer not null default 1,     -- bitta mijoz necha marta
+  expires_at  timestamptz,
+  active      boolean not null default true,
+  note        text not null default '',
+  created_at  timestamptz not null default now()
+);
+
+alter table order_messages enable row level security;
+alter table promos         enable row level security;
+
+-- ---------------------------------------------------------------------
 -- Xavfsizlik: barcha jadvallarda RLS yoqiladi va siyosat qo'shilmaydi.
 -- Natijada anon kalit bilan hech narsa o'qib/yozib bo'lmaydi;
 -- faqat server (service role kaliti, Vercel'da) ishlaydi.
@@ -188,7 +239,8 @@ insert into settings (key, value) values
       {"id": "haftalik", "name": "1 haftalik","days": 7,  "price": 50000},
       {"id": "oylik",    "name": "1 oylik",   "days": 30, "price": 150000}]}'),
   ('dispatch', '{"radius_km": 8, "nearest_count": 5, "open_after_seconds": 60, "expire_minutes": 20, "location_fresh_minutes": 30}'),
-  ('general',  '{"support_phone": "", "support_username": ""}')
+  ('general',  '{"support_phone": "", "support_username": ""}'),
+  ('waiting',  '{"free_min": 3, "per_min": 500}')
 on conflict (key) do nothing;
 
 -- Yangi Supabase loyihalarida jadvallar avtomatik API'ga ochilmaydi.

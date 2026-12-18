@@ -5,7 +5,7 @@ const S = {
   data: null, tab: 'home', sig: '', seen: new Set(), takenSeen: null, gps: 'wait', me: null, lastSent: null, watchId: null,
   poll: null, trip: null, wake: null, audio: null, busy: false,
   dmap: null, dlayers: { homes: [], points: [], offers: [], me: null, order: [] }, mapData: null, mapDataAt: 0,
-  alert: null, ring: null
+  alert: null, ring: null, chat: null, chatSeen: null
 };
 
 // ====================== Kirish ======================
@@ -37,6 +37,7 @@ function start() {
   S.sig = '';
   refresh();
   S.poll = setInterval(refresh, 5000);
+  S.waitTimer ||= setInterval(tickWait, 1000);
   startGps();
   document.addEventListener('visibilitychange', () => { if (!document.hidden && store(TOKEN)) refresh(); });
 }
@@ -63,7 +64,14 @@ async function refresh() {
       S.takenSeen.add(t.id);
       toast(`🚕 #${t.id} buyurtmani ${t.driver} (${t.car_number}) qabul qildi`, 'info');
     }
+    // Mijozdan yangi chat xabarlari
+    const msgs = d.current?.messages || [];
+    const lastId = msgs.reduce((m, x) => Math.max(m, x.id), 0);
+    if (S.chatSeen == null || S.chatOrder !== d.current?.id) { S.chatSeen = lastId; S.chatOrder = d.current?.id; }
+    const incoming = msgs.filter((x) => x.sender === 'client' && x.id > S.chatSeen);
+    if (incoming.length && !S.chat?.isConnected) { beep(); navigator.vibrate?.([150, 80, 150]); toast('💬 Mijoz: ' + incoming[incoming.length - 1].text, 'info'); }
     S.data = d;
+    if (S.chat?.isConnected) refreshChat(); else S.chat = null;
     S.newIds = new Set(fresh.map((o) => o.id));
     if (S.alert && !d.offers.some((o) => o.id === S.alert.id)) closeSignal();
     if (!first && fresh.length && !d.current) openSignal(fresh[0]);
@@ -123,6 +131,7 @@ function openSignal(o) {
       <div class="signal-head"><span class="bell">🔔</span><div><div class="tiny">YANGI BUYURTMA · #${o.id}</div><b>${esc(routeName(o.route_id))}</b></div><button class="xb" data-x>${icon('x')}</button></div>
       <div class="signal-map" id="sigMap"></div>
       <div class="signal-price">${num(o.price)} <small>so'm</small></div>
+      ${orderTags(o)}
       <div class="offer-meta">
         <span>${icon('pin')}${o.to_client_km != null ? `Sizdan ${o.to_client_km} km` : 'Masofa noma\'lum'}</span>
         <span>${icon('users')}${o.passengers} kishi</span>
@@ -206,7 +215,7 @@ function render(force) {
     return;
   }
   destroyDriverMap();
-  const sig = JSON.stringify([S.tab, S.gps, d.driver.status, d.driver.route_ids, d.driver.subscription_until, d.driver.rating, d.today, d.current && [d.current.id, d.current.status], d.offers.map((o) => [o.id, o.to_client_km])]);
+  const sig = JSON.stringify([S.tab, S.gps, d.driver.status, d.driver.route_ids, d.driver.subscription_until, d.driver.rating, d.today, d.current && [d.current.id, d.current.status, (d.current.messages || []).length, d.current.price], d.offers.map((o) => [o.id, o.to_client_km])]);
   if (!force && sig === S.sig) return;
   S.sig = sig;
   const drv = d.driver;
@@ -240,9 +249,35 @@ function alerts(d) {
   return out.join('');
 }
 
+// Buyurtma belgilari: pochta, boshqa odam uchun, oldindan buyurtma, promokod
+function orderTags(o) {
+  const t = [];
+  if (o.kind === 'parcel') t.push('<span class="tag parcel">📦 Pochta — yo\'lovchisiz</span>');
+  if (o.passenger_name) t.push(`<span class="tag">👤 Boshqa odam uchun: ${esc(o.passenger_name)}</span>`);
+  if (o.scheduled_at) t.push(`<span class="tag">🕐 Oldindan: ${fmtTime(o.scheduled_at)}</span>`);
+  if (o.discount) t.push(`<span class="tag">🎁 Promokod (narx chegirmadan keyin)</span>`);
+  return t.length ? `<div class="tags">${t.join('')}</div>` : '';
+}
+function waitText(o) {
+  const w = S.data?.waiting || {};
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(o.arrived_at)) / 1000));
+  const t = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+  const free = (w.free_min || 0) * 60;
+  if (!w.per_min) return { t, text: `Kutyapsiz: ${t}` };
+  if (sec <= free) return { t, text: `Bepul kutish: ${t} / ${w.free_min}:00` };
+  return { t, paid: true, text: `Pullik kutish: +${num(Math.ceil((sec - free) / 60) * w.per_min)} so'm (${t})` };
+}
+function tickWait() {
+  const el = $('#waitT'), o = S.data?.current;
+  if (!el || !o || o.status !== 'arrived' || !o.arrived_at) return;
+  const w = waitText(o);
+  el.textContent = '⏱ ' + w.text; el.classList.toggle('paid', !!w.paid);
+}
+
 function offerCard(o) {
   return `<div class="offer ${S.newIds?.has(o.id) ? 'new' : ''}">
     <div class="offer-top"><div><div class="route">${esc(routeName(o.route_id))}</div><div class="small faint">#${o.id} · ${ago(o.created_at)}</div></div><div class="price">${num(o.price)}<span class="small faint" style="font-family:var(--font)"> so'm</span></div></div>
+    ${orderTags(o)}
     <div class="offer-meta">
       <span>${icon('pin')}${o.to_client_km != null ? `Sizdan ${o.to_client_km} km` : 'Masofa noma\'lum'}</span>
       <span>${icon('users')}${o.passengers} kishi</span>
@@ -293,12 +328,19 @@ function tripView(o) {
       <div class="stage"><div><div class="tiny faint">#${o.id} · ${esc(routeName(o.route_id))}</div><h3>${title}</h3></div>${badge(ORDER_STATUS, o.status)}</div>
       <div class="trip-eta" id="tripEta"></div>
       <div class="offer-addr big"><span><i class="a"></i><b>${esc(o.pickup_name || 'Xaritadagi nuqta')}</b>${homeNote ? `<small>🏠 Mo'ljal: ${esc(homeNote)}</small>` : ''}</span><span><i class="b"></i><b>${esc(o.dest_name || placeName(o.route_id))}</b></span></div>
-      <div class="client"><div class="avatar">${esc(initials(c.full_name))}</div><div class="grow"><b>${esc(c.full_name || 'Mijoz')}</b><div class="small faint">${fmtPhone(c.phone)}${c.username ? ' · @' + esc(c.username) : ''}</div></div>
+      ${orderTags(o)}
+      ${o.status === 'arrived' && o.arrived_at ? `<div class="wait-bar ${waitText(o).paid ? 'paid' : ''}" id="waitT">⏱ ${esc(waitText(o).text)}</div>` : ''}
+      ${o.kind === 'parcel' ? `<div class="client"><div class="avatar">📦</div><div class="grow"><div class="tiny faint">Qabul qiluvchi</div><b>${esc(o.recipient_name)}</b><div class="small faint">${fmtPhone(o.recipient_phone)}</div></div>
+        <a class="call" href="tel:+998${esc(o.recipient_phone)}" aria-label="Qo'ng'iroq">${icon('phone')}</a></div>` : ''}
+      ${o.passenger_name ? `<div class="client"><div class="avatar">${esc(initials(o.passenger_name))}</div><div class="grow"><div class="tiny faint">Yo'lovchi</div><b>${esc(o.passenger_name)}</b><div class="small faint">${fmtPhone(o.passenger_phone)}</div></div>
+        <a class="call" href="tel:+998${esc(o.passenger_phone)}" aria-label="Qo'ng'iroq">${icon('phone')}</a></div>` : ''}
+      <div class="client"><div class="avatar">${esc(initials(c.full_name))}</div><div class="grow">${o.kind === 'parcel' || o.passenger_name ? '<div class="tiny faint">Buyurtmachi</div>' : ''}<b>${esc(c.full_name || 'Mijoz')}</b><div class="small faint">${fmtPhone(c.phone)}${c.username ? ' · @' + esc(c.username) : ''}</div></div>
+        <button class="call chat-btn" data-chat aria-label="Chat">💬${unreadCount(o) ? `<i>${unreadCount(o)}</i>` : ''}</button>
         ${c.phone ? `<a class="call" href="tel:+998${esc(c.phone)}" aria-label="Qo'ng'iroq">${icon('phone')}</a>` : ''}</div>
       ${o.comment ? `<div class="alert yellow">💬 <div>${esc(o.comment)}</div></div>` : ''}
       <div class="trip-grid">
-        <div><span>Narx (naqd)</span><b>${som(o.price)}</b></div>
-        <div><span>Yo'lovchilar</span><b>${o.passengers} kishi</b></div>
+        <div><span>Narx (naqd)</span><b>${som(o.price)}</b>${o.wait_fee ? `<small class="faint">kutish +${num(o.wait_fee)}</small>` : ''}</div>
+        <div><span>${o.kind === 'parcel' ? 'Turi' : 'Yo\'lovchilar'}</span><b>${o.kind === 'parcel' ? '📦 Pochta' : o.passengers + ' kishi'}</b></div>
         <div><span>Masofa</span><b>${Number(o.distance_km) ? o.distance_km + ' km' : '—'}</b></div>
         <div><span>Qabul qilingan</span><b>${fmtTime(o.accepted_at)}</b></div>
       </div>
@@ -327,6 +369,7 @@ function bindHome() {
     await api(`orders/${b.dataset.id}/${b.dataset.next}`, 'POST');
     if (b.dataset.next === 'finish') toast('Safar yakunlandi! Rahmat');
   })));
+  $$('[data-chat]').forEach((b) => (b.onclick = () => openChat()));
   $$('[data-cancel]').forEach((b) => (b.onclick = async () => {
     if (!(await confirmBox('Buyurtmadan voz kechasizmi? Mijozga boshqa haydovchi qidiriladi.', { ok: 'Voz kechish', danger: true }))) return;
     act(() => api(`orders/${b.dataset.cancel}/cancel`, 'POST'));
@@ -337,6 +380,47 @@ function bindHome() {
     if (S.data.driver.status === 'online') await api('status', 'POST', { online: false }).catch(() => {});
     store(TOKEN, null); stopAll(); renderLogin();
   };
+}
+
+// ====================== Mijoz bilan chat ======================
+const unreadCount = (o) => (o.messages || []).filter((m) => m.sender === 'client' && m.id > (S.chatSeen || 0)).length;
+function chatHTML() {
+  const list = S.data?.current?.messages || [];
+  return list.length ? list.map((m) => `<div class="msg ${m.sender === 'driver' ? 'me' : ''}"><div>${esc(m.text)}</div><small>${fmtTime(m.created_at)}</small></div>`).join('')
+    : '<div class="muted small" style="text-align:center;padding:18px">Mijozga xabar yozing — u ilovada va Telegramda oladi.</div>';
+}
+function openChat() {
+  const o = S.data?.current;
+  if (!o) return;
+  const quick = ['Yetib keldim', '5 daqiqada yetaman', 'Qayerdasiz?', 'Mashina oldida kutyapman'];
+  const m = modal({
+    title: `💬 ${esc(o.client?.full_name || 'Mijoz')}`,
+    body: `<div class="chat" id="chatList"></div>
+      <div class="chips" style="margin:10px 0">${quick.map((q) => `<button class="rchip" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+      <form class="chat-in" id="chatForm"><input class="input" id="chatText" maxlength="300" placeholder="Xabar…" autocomplete="off"><button class="btn primary">${icon('send')}</button></form>`,
+    width: 460
+  });
+  S.chat = m;
+  const send = async (text) => {
+    text = text.trim(); if (!text) return;
+    try {
+      const msg = await api(`orders/${o.id}/messages`, 'POST', { text });
+      const cur = S.data.current; if (cur && cur.id === o.id) cur.messages = [...(cur.messages || []), msg];
+      $('#chatText', m).value = ''; refreshChat();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#chatForm', m).onsubmit = (e) => { e.preventDefault(); send($('#chatText', m).value); };
+  $$('[data-q]', m).forEach((b) => (b.onclick = () => send(b.dataset.q)));
+  refreshChat();
+}
+function refreshChat() {
+  const box = S.chat && $('#chatList', S.chat);
+  if (!box) return;
+  box.innerHTML = chatHTML();
+  box.scrollTop = box.scrollHeight;
+  const before = S.chatSeen;
+  S.chatSeen = Math.max(S.chatSeen || 0, ...(S.data?.current?.messages || []).map((x) => x.id));
+  if (before !== S.chatSeen) render(true);
 }
 
 // ====================== Joriy buyurtma xaritasi (marshrut bilan) ======================

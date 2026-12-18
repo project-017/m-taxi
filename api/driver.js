@@ -2,7 +2,7 @@
 const { db, must, httpError, getSetting } = require('./_lib/db');
 const { sign, requireRole, checkPassword } = require('./_lib/auth');
 const { dayStartTashkent, handler, pathParts, body, roadKm, num, inRegion } = require('./_lib/util');
-const { ACTIVE, refs, activePoints, expireStale, notifyClient, dispatchOrder } = require('./_lib/orders');
+const { ACTIVE, refs, activePoints, expireStale, notifyClient, dispatchOrder, waitFee, orderMessages, postMessage } = require('./_lib/orders');
 
 const now = () => new Date().toISOString();
 const PUBLIC = 'id,full_name,phone,login,car_model,car_color,car_number,seats,status,route_ids,lat,lng,location_at,subscription_until,blocked,rating,trips';
@@ -102,13 +102,14 @@ module.exports = handler(async (req) => {
   // Asosiy holat: profil, joriy buyurtma, takliflar (har 5 soniyada so'raladi)
   if (a === 'poll' && m === 'GET') {
     await expireStale();
-    const [current, offers, today, { routes }, general, taken] = await Promise.all([
-      currentOrder(d.id), offersFor(d), todayStats(d.id), refs(), getSetting('general'), takenByOthers(d)
+    const [current, offers, today, { routes }, general, taken, waiting] = await Promise.all([
+      currentOrder(d.id), offersFor(d), todayStats(d.id), refs(), getSetting('general'), takenByOthers(d), getSetting('waiting')
     ]);
     if (current) {
       current.client = current.clients; delete current.clients;
+      current.messages = await orderMessages(current.id);
     }
-    return { driver: d, current, offers, taken, today, routes: routes.filter((r) => r.active), support: general, serverTime: now() };
+    return { driver: d, current, offers, taken, today, routes: routes.filter((r) => r.active), support: general, waiting, serverTime: now() };
   }
 
   if (a === 'status' && m === 'POST') {
@@ -148,7 +149,7 @@ module.exports = handler(async (req) => {
   }
 
   if (a === 'history' && m === 'GET') {
-    const rows = must(await db().from('orders').select('id, route_id, price, passengers, distance_km, status, created_at, finished_at, rating')
+    const rows = must(await db().from('orders').select('id, route_id, price, passengers, distance_km, status, created_at, finished_at, rating, kind, wait_fee, discount')
       .eq('driver_id', d.id).in('status', ['done', 'cancelled']).order('created_at', { ascending: false }).limit(50));
     const pays = must(await db().from('subscription_payments').select('*').eq('driver_id', d.id).order('created_at', { ascending: false }).limit(10));
     return { orders: rows, payments: pays };
@@ -176,9 +177,21 @@ module.exports = handler(async (req) => {
       return o;
     }
     if (c === 'start') {
-      const o = await transition(d, id, 'arrived', 'ontrip', 'started_at');
+      let o = await transition(d, id, 'arrived', 'ontrip', 'started_at');
+      // Kutish to'lovi: bepul daqiqalardan keyingi har daqiqa narxga qo'shiladi
+      const fee = waitFee(await getSetting('waiting'), o.arrived_at, o.started_at);
+      if (fee) o = must(await db().from('orders').update({ wait_fee: fee, price: o.price + fee }).eq('id', o.id).select('*').single());
       await notifyClient(o, 'ontrip', d);
       return o;
+    }
+    // Chat: mijozga yozish (mijozga Telegram orqali ham boradi)
+    if (c === 'messages') {
+      const o = must(await db().from('orders').select('*').eq('id', id).eq('driver_id', d.id).maybeSingle());
+      if (!o) throw httpError(404, 'Buyurtma topilmadi');
+      const text = body(req).text;
+      const msg = await postMessage(o, 'driver', text);
+      await notifyClient({ ...o, _text: msg.text }, 'message', d);
+      return msg;
     }
     if (c === 'finish') {
       const o = await transition(d, id, 'ontrip', 'done', 'finished_at');

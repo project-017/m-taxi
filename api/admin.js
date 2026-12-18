@@ -4,7 +4,7 @@ const { db, must, httpError, getSetting, setSetting } = require('./_lib/db');
 const { sign, requireRole, hashPassword, checkPassword, safeEqual } = require('./_lib/auth');
 const { tg } = require('./_lib/telegram');
 const { dayStartTashkent, handler, pathParts, body, num, str, cleanPhone, inRegion } = require('./_lib/util');
-const { OPEN, refs, cancelOrder } = require('./_lib/orders');
+const { OPEN, refs, cancelOrder, expireStale } = require('./_lib/orders');
 
 const DRIVER_COLS = 'id,full_name,phone,login,car_model,car_color,car_number,seats,status,route_ids,lat,lng,location_at,subscription_until,blocked,rating,trips,note,created_at';
 const now = () => new Date().toISOString();
@@ -209,12 +209,67 @@ module.exports = handler(async (req) => {
   if (a === 'orders') {
     if (!b && m === 'GET') {
       const st = req.query.status;
+      if (st === 'active' || st === 'scheduled') await expireStale();
       let q = db().from('orders').select('*, clients(full_name, phone, username), drivers!orders_driver_id_fkey(full_name, car_number, phone)').order('created_at', { ascending: false }).limit(300);
       if (st === 'active') q = q.in('status', OPEN);
+      else if (st === 'scheduled') q = db().from('orders').select('*, clients(full_name, phone, username)').eq('status', 'scheduled').order('scheduled_at').limit(300);
+      else if (st === 'low') q = q.not('rating', 'is', null).lte('rating', 3);
+      else if (st === 'sos') q = q.not('sos_at', 'is', null);
       else if (st) q = q.eq('status', st);
       return must(await q);
     }
     if (b && c === 'cancel' && m === 'POST') return cancelOrder(Number(b), 'admin');
+    if (b && c === 'sos-resolve' && m === 'POST') {
+      return must(await db().from('orders').update({ sos_resolved_at: now() }).eq('id', Number(b)).select('id').single());
+    }
+  }
+
+  // Favqulodda signallar (SOS) — admin sayti har necha soniyada so'raydi
+  if (a === 'alerts' && m === 'GET') {
+    return must(await db().from('orders')
+      .select('id, status, route_id, sos_at, pickup_lat, pickup_lng, clients(full_name, phone), drivers!orders_driver_id_fkey(full_name, car_number, phone, lat, lng)')
+      .not('sos_at', 'is', null).is('sos_resolved_at', null).order('sos_at', { ascending: false }).limit(20));
+  }
+
+  // ---------------- Promokodlar ----------------
+  if (a === 'promos') {
+    const fields = (p, partial) => {
+      const out = {};
+      if (!partial || p.amount !== undefined) out.amount = num(p.amount || 0, 'Chegirma summasi', { max: 1e6 });
+      if (!partial || p.percent !== undefined) out.percent = num(p.percent || 0, 'Chegirma foizi', { max: 100 });
+      if (!partial || p.max_uses !== undefined) out.max_uses = p.max_uses === '' || p.max_uses == null ? null : num(p.max_uses, 'Jami foydalanish', { min: 1, max: 1e6 });
+      if (!partial || p.per_client !== undefined) out.per_client = num(p.per_client || 1, 'Bitta mijoz uchun', { min: 1, max: 100 });
+      if (!partial || p.expires_at !== undefined) {
+        const d = p.expires_at ? new Date(p.expires_at) : null;
+        if (d && isNaN(d)) throw httpError(400, 'Muddat noto\'g\'ri');
+        out.expires_at = d ? d.toISOString() : null;
+      }
+      if (p.active !== undefined) out.active = !!p.active;
+      if (p.note !== undefined) out.note = String(p.note || '').trim().slice(0, 120);
+      if (!partial && !out.amount && !out.percent) throw httpError(400, 'Chegirma summasi yoki foizini kiriting');
+      return out;
+    };
+    if (!b && m === 'GET') {
+      const [list, used] = await Promise.all([
+        db().from('promos').select('*').order('created_at', { ascending: false }),
+        db().from('orders').select('promo_code, discount, status').not('promo_code', 'is', null).limit(20000)
+      ]);
+      const cnt = {};
+      for (const o of must(used)) {
+        if (['cancelled', 'expired'].includes(o.status)) continue;
+        cnt[o.promo_code] ||= { uses: 0, total: 0 };
+        cnt[o.promo_code].uses++; cnt[o.promo_code].total += o.discount;
+      }
+      return must(list).map((p) => ({ ...p, ...(cnt[p.code] || { uses: 0, total: 0 }) }));
+    }
+    if (!b && m === 'POST') {
+      const p = body(req);
+      const code = String(p.code || '').trim().toUpperCase();
+      if (!/^[A-Z0-9_-]{3,20}$/.test(code)) throw httpError(400, 'Promokod 3–20 ta lotin harfi yoki raqamdan iborat bo\'lsin');
+      return must(await db().from('promos').insert({ code, ...fields(p, false) }).select('*').single());
+    }
+    if (b && m === 'PATCH') return must(await db().from('promos').update(fields(body(req), true)).eq('code', b).select('*').single());
+    if (b && m === 'DELETE') { must(await db().from('promos').delete().eq('code', b)); return { ok: true }; }
   }
 
   // ---------------- Mijozlar ----------------
@@ -237,7 +292,7 @@ module.exports = handler(async (req) => {
 
   // ---------------- Masofa narxlari (yo'nalishlar va nuqtalar) ----------------
   if (a === 'routes') {
-    if (m === 'GET') return { ...(await refs()), dispatch: await getSetting('dispatch') };
+    if (m === 'GET') return { ...(await refs()), dispatch: await getSetting('dispatch'), waiting: await getSetting('waiting') };
     if (m === 'PUT') {
       const p = body(req);
       for (const r of p.routes || []) {
@@ -263,7 +318,13 @@ module.exports = handler(async (req) => {
           location_fresh_minutes: num(d.location_fresh_minutes, 'Joylashuv yangiligi', { min: 1, max: 1440 })
         });
       }
-      return { ...(await refs()), dispatch: await getSetting('dispatch') };
+      if (p.waiting) {
+        await setSetting('waiting', {
+          free_min: num(p.waiting.free_min ?? 3, 'Bepul kutish', { max: 60 }),
+          per_min: num(p.waiting.per_min ?? 0, 'Kutish narxi', { max: 100000 })
+        });
+      }
+      return { ...(await refs()), dispatch: await getSetting('dispatch'), waiting: await getSetting('waiting') };
     }
   }
 

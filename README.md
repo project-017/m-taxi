@@ -43,6 +43,16 @@ Barcha xaritalarda **3D** tugmasi (qiya ko'rinish) va Yandex marshrut tuzish bor
 - **Masofa narxlari** — har yo'nalish uchun boshlang'ich narx, 1 km narxi, eng kam narx; narx kalkulyatori; markaz nuqtalari; tarqatish sozlamalari
 - **Abonent taksi** — haydovchilar to'laydigan abonent tariflari (kunlik/haftalik/oylik), to'lov qabul qilish, muddati tugaganlar. Muddati tugagan haydovchi liniyaga chiqa olmaydi. Yangi haydovchiga sinov muddati beriladi.
 
+### Qo'shimcha funksiyalar (Yandex Go uslubida)
+- **Oldindan buyurtma** — mijoz vaqtni tanlaydi (15 daqiqadan 7 kungacha); vaqtidan 10 daqiqa oldin haydovchilarga signal boradi.
+- **Pochta yuborish** — yo'lovchisiz, qabul qiluvchining ismi va telefoni bilan; haydovchi 📦 belgisini ko'radi.
+- **Boshqa odamga taksi** — yo'lovchining ismi va telefoni; haydovchi yo'lovchiga qo'ng'iroq qila oladi.
+- **Chat** — mijoz va haydovchi ilova ichida yozishadi; haydovchi xabari mijozga Telegram orqali ham boradi.
+- **Saqlangan manzillar** («Ish», «Bozor»…) va «🔁 Oxirgi safar» tugmasi.
+- **Kutish to'lovi** — haydovchi yetib kelgach N daqiqa bepul, keyin har daqiqa uchun narx (Masofa narxlari bo'limida sozlanadi). Safar boshlanganda narxga qo'shiladi.
+- **Promokodlar** — admin «Promokodlar» bo'limida so'mda yoki foizda chegirma yaratadi; mijoz buyurtmada kiritadi.
+- **Baho sababi va SOS** — past baho qo'yilsa sabab so'raladi (admin «Past baholar» filtrida ko'radi); safar paytida mijoz SOS bosa oladi — admin saytida ovozli ogohlantirish chiqadi.
+
 ### Narx formulasi
 ```
 narx = max(eng_kam_narx, yaxlitlash_1000(boshlang'ich + 1km_narxi × masofa))

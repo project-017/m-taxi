@@ -4,10 +4,11 @@ const { db, must, httpError, getSetting } = require('./_lib/db');
 const { verifyInitData } = require('./_lib/tgauth');
 const { handler, pathParts, body, num, str, quote, inRegion, roadKm, cleanPhone } = require('./_lib/util');
 const {
-  OPEN, refs, activePoints, detectRoute, etaMinutes, createOrder, cancelOrder, rateOrder, expireStale
+  OPEN, refs, activePoints, detectRoute, etaMinutes, createOrder, cancelOrder, rateOrder, expireStale,
+  checkPromo, orderMessages, postMessage, RATE_REASONS
 } = require('./_lib/orders');
 
-const CLIENT_COLS = 'id,username,full_name,phone,home_lat,home_lng,home_note,blocked,created_at';
+const CLIENT_COLS = 'id,username,full_name,phone,home_lat,home_lng,home_note,places,blocked,created_at';
 const DRIVER_PUBLIC = 'full_name,car_model,car_color,car_number,phone,rating,lat,lng,location_at';
 const point = (p, name) => {
   if (!p) return null;
@@ -55,11 +56,24 @@ async function activeOrder(clientId) {
   const pickup = { lat: o.pickup_lat, lng: o.pickup_lng };
   const out = { ...o, driver };
   if (driver && o.status === 'accepted') out.eta_min = etaMinutes(driver, pickup);
+  if (o.status !== 'searching') out.messages = await orderMessages(o.id);
   if (o.status === 'searching') {
     const { count } = await db().from('order_offers').select('order_id', { count: 'exact', head: true }).eq('order_id', o.id).eq('rejected', false);
     out.offered = count || 0;
   }
   return out;
+}
+
+// Oldindan berilgan (hali boshlanmagan) buyurtmalar
+async function scheduledList(clientId) {
+  return must(await db().from('orders').select('id,route_id,scheduled_at,pickup_name,dest_name,price,kind,passengers')
+    .eq('client_id', clientId).eq('status', 'scheduled').order('scheduled_at'));
+}
+
+// "Oxirgi safarni takrorlash" uchun
+async function lastTrip(clientId) {
+  return must(await db().from('orders').select('route_id,pickup_lat,pickup_lng,dest_lat,dest_lng,pickup_name,dest_name,passengers,kind')
+    .eq('client_id', clientId).eq('status', 'done').order('finished_at', { ascending: false }).limit(1).maybeSingle());
 }
 
 async function unrated(clientId) {
@@ -76,8 +90,10 @@ module.exports = handler(async (req) => {
 
   // Ilova ochilganda: profil, yo'nalishlar, bekatlar, faol buyurtma
   if (a === 'boot' && m === 'GET') {
-    const [{ routes, places }, points, general, order, rate] = await Promise.all([
-      refs(), activePoints(), getSetting('general'), activeOrder(client.id), unrated(client.id)
+    await expireStale();
+    const [{ routes, places }, points, general, order, rate, waiting, scheduled, last] = await Promise.all([
+      refs(), activePoints(), getSetting('general'), activeOrder(client.id), unrated(client.id),
+      getSetting('waiting'), scheduledList(client.id), lastTrip(client.id)
     ]);
     const home = client.home_lat != null ? { lat: client.home_lat, lng: client.home_lng } : null;
     return {
@@ -85,6 +101,7 @@ module.exports = handler(async (req) => {
       tg: { first_name: user.first_name || '', last_name: user.last_name || '' },
       routes: routes.filter((r) => r.active), places, points, support: general,
       order, rate, cars: await nearbyCars(order ? null : home),
+      waiting, scheduled, last, reasons: RATE_REASONS,
       bot: bot.username || null
     };
   }
@@ -126,9 +143,14 @@ module.exports = handler(async (req) => {
       ? routes.find((r) => r.id === p.route_id && r.active)
       : detectRoute(routes, places, pickup, dest);
     if (!route) throw httpError(400, 'Bu yo\'nalishda hozircha xizmat ko\'rsatilmaydi. Pastdagi yo\'nalishlardan birini tanlang');
-    if (a === 'quote') return { route_id: route.id, ...quote(route, places, pickup, dest) };
+    if (a === 'quote') {
+      const q = quote(route, places, pickup, dest);
+      const pr = await checkPromo(p.promo, client.id, q.price);
+      return { route_id: route.id, ...q, promo: pr.code ? { code: pr.code, amount: pr.amount, percent: pr.percent } : null, discount: pr.discount, total: q.price - pr.discount };
+    }
     const { order, sent } = await createOrder(client, {
-      route, pax: p.pax, pickup, dest, pickup_name: p.pickup_name, dest_name: p.dest_name, comment: p.comment, source: 'app'
+      route, pax: p.pax, pickup, dest, pickup_name: p.pickup_name, dest_name: p.dest_name, comment: p.comment, source: 'app',
+      kind: p.kind, other: p.other || null, scheduled_at: p.scheduled_at || null, promo: p.promo
     });
     return { order, sent };
   }
@@ -136,7 +158,7 @@ module.exports = handler(async (req) => {
   // Joriy holat (ilova har bir necha soniyada so'raydi)
   if (a === 'state' && m === 'GET') {
     await expireStale();
-    const [order, rate] = await Promise.all([activeOrder(client.id), unrated(client.id)]);
+    const [order, rate, scheduled] = await Promise.all([activeOrder(client.id), unrated(client.id), scheduledList(client.id)]);
     let cars = [];
     if (!order) {
       const lat = Number(req.query.lat), lng = Number(req.query.lng);
@@ -144,20 +166,52 @@ module.exports = handler(async (req) => {
         : client.home_lat != null ? { lat: client.home_lat, lng: client.home_lng } : null;
       cars = await nearbyCars(pt);
     }
-    return { order, rate, cars };
+    return { order, rate, cars, scheduled };
   }
 
-  if (a === 'orders' && b && m === 'POST') {
+  if (a === 'orders' && b) {
     const id = Number(b);
-    const o = must(await db().from('orders').select('id,client_id').eq('id', id).maybeSingle());
+    const o = must(await db().from('orders').select('id,client_id,status,driver_id,sos_at').eq('id', id).maybeSingle());
     if (!o || String(o.client_id) !== String(client.id)) throw httpError(404, 'Buyurtma topilmadi');
-    if (c === 'cancel') { await cancelOrder(id, 'client'); return { ok: true }; }
-    if (c === 'rate') { await rateOrder(client.id, id, Number(body(req).rating)); return { ok: true }; }
+    if (m === 'POST' && c === 'cancel') { await cancelOrder(id, 'client'); return { ok: true }; }
+    if (m === 'POST' && c === 'rate') {
+      const p = body(req);
+      await rateOrder(client.id, id, Number(p.rating), { reasons: p.reasons, comment: p.comment });
+      return { ok: true };
+    }
+    // Chat: haydovchiga yozish
+    if (c === 'messages' && m === 'GET') return orderMessages(id);
+    if (c === 'messages' && m === 'POST') return postMessage(o, 'client', body(req).text);
+    // SOS: dispetcherga favqulodda signal
+    if (c === 'sos' && m === 'POST') {
+      if (!['accepted', 'arrived', 'ontrip'].includes(o.status)) throw httpError(409, 'SOS faqat faol safarda yuboriladi');
+      must(await db().from('orders').update({ sos_at: new Date().toISOString(), sos_resolved_at: null }).eq('id', id));
+      return { ok: true };
+    }
+  }
+
+  // Saqlangan manzillar ("Ish", "Bozor", ...)
+  if (a === 'places') {
+    const list = Array.isArray(client.places) ? client.places : [];
+    if (m === 'POST' && !b) {
+      const p = body(req);
+      const name = str(p.name, 'Manzil nomi', { min: 1, max: 30 });
+      const pt = point(p, 'Manzil');
+      if (list.length >= 10) throw httpError(400, 'Ko\'pi bilan 10 ta manzil saqlash mumkin');
+      const next = [...list, { id: Date.now().toString(36), name, lat: pt.lat, lng: pt.lng }];
+      must(await db().from('clients').update({ places: next }).eq('id', client.id));
+      return next;
+    }
+    if (m === 'DELETE' && b) {
+      const next = list.filter((x) => x.id !== b);
+      must(await db().from('clients').update({ places: next }).eq('id', client.id));
+      return next;
+    }
   }
 
   if (a === 'history' && m === 'GET') {
     return must(await db().from('orders')
-      .select('id,route_id,status,price,passengers,distance_km,pickup_name,dest_name,created_at,finished_at,rating, drivers!orders_driver_id_fkey(full_name,car_number)')
+      .select('id,route_id,status,price,passengers,distance_km,pickup_name,dest_name,created_at,finished_at,rating,kind,scheduled_at,discount,wait_fee, drivers!orders_driver_id_fkey(full_name,car_number)')
       .eq('client_id', client.id).order('created_at', { ascending: false }).limit(30));
   }
 
