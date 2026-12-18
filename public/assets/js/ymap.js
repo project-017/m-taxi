@@ -73,6 +73,27 @@ const YM = (() => {
   }
   const lineKm = (pts) => pts.reduce((s, p, i) => (i ? s + km(pts[i - 1], p) : 0), 0);
 
+  // Ko'chalar bo'ylab marshrut — o'z serverimiz orqali (Yandex Router yoki OpenStreetMap)
+  const routeCache = new Map();
+  async function serverRoute(a, b) {
+    const f = (p) => `${Number(p.lat).toFixed(5)},${Number(p.lng).toFixed(5)}`;
+    const key = f(a) + '|' + f(b);
+    if (routeCache.has(key)) return routeCache.get(key);
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 10000);
+    try {
+      const r = await fetch(`/api/route?from=${f(a)}&to=${f(b)}`, { signal: ctl.signal });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      if (!j.points || j.points.length < 2) throw new Error('bo\'sh');
+      // Yo'lning boshi va oxirini aniq nuqtalarga ulaymiz
+      const pts = [a, ...j.points.map(([lat, lng]) => ({ lat, lng })), b];
+      const out = { points: pts, real: true, km: j.km, min: j.min };
+      routeCache.set(key, out);
+      return out;
+    } finally { clearTimeout(t); }
+  }
+
   // ---------------- Xarita belgilari (HTML) ----------------
   const svg = (paths, size = 18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
   const P = {
@@ -185,6 +206,7 @@ const YM = (() => {
 
     // Avtomobil marshruti (Yandex). Bo'lmasa — to'g'ri chiziq.
     async route(a, b) {
+      try { return await serverRoute(a, b); } catch (e) { console.warn('server route', e); }
       try {
         const res = await this.y.route({ points: [toLL(a), toLL(b)], type: 'driving' });
         const r = res && res[0] && res[0].toRoute();
@@ -275,6 +297,7 @@ const YM = (() => {
       };
     }
     async route(a, b) {
+      try { return await serverRoute(a, b); } catch (e) { console.warn('server route', e); }
       try {
         const r = await this.ym.route([ll2(a), ll2(b)], { mapStateAutoApply: false });
         const pts = [];
@@ -314,7 +337,7 @@ const YM = (() => {
         location: { center: toLL(c), zoom: opts.zoom || 13 },
         camera: { tilt: opts.tilt ? TILT : 0, azimuth: 0 },
         behaviors: ['drag', 'pinchZoom', 'scrollZoom', 'dblClick', 'mouseRotate', 'mouseTilt', 'pinchRotate', 'panTilt'],
-        restrictMapArea: [[r.west, r.north], [r.east, r.south]],
+        restrictMapArea: [[r.west, r.south], [r.east, r.north]], // v3: [janubi-g'arb, shimoli-sharq]
         zoomRange: { min: 8, max: 21 },
         ...(opts.margin ? { margin: opts.margin } : {})
       });
