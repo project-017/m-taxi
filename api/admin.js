@@ -1,7 +1,7 @@
 // Admin sayti API — /api/admin/*
 const crypto = require('crypto');
 const { db, must, httpError, getSetting, setSetting } = require('./_lib/db');
-const { sign, requireRole, hashPassword, safeEqual } = require('./_lib/auth');
+const { sign, requireRole, hashPassword, checkPassword, safeEqual } = require('./_lib/auth');
 const { tg } = require('./_lib/telegram');
 const { dayStartTashkent, handler, pathParts, body, num, str, cleanPhone, inRegion } = require('./_lib/util');
 const { OPEN, refs, cancelOrder } = require('./_lib/orders');
@@ -52,19 +52,83 @@ async function setupBot(token, req, keep = {}) {
   return setSetting('bot', { token, secret, app_url, username: info.username, name: info.first_name, connected_at: keep.connected_at || now() });
 }
 
+// ---------------- Admin hisobi ----------------
+// Admin login/paroli bazada (settings.admin) saqlanadi; u yo'q bo'lsa — Vercel'dagi ADMIN_LOGIN / ADMIN_PASSWORD.
+// "v" — hisob versiyasi: parol o'zgarsa eski kirish tokenlari bekor bo'ladi.
+async function adminAccount() {
+  const s = await getSetting('admin');
+  if (s && s.login && s.password_hash) return { source: 'db', login: s.login, hash: s.password_hash, v: s.v || 1, changed_at: s.changed_at };
+  const P = process.env.ADMIN_PASSWORD;
+  if (!P) throw httpError(500, 'Vercel sozlamalarida ADMIN_PASSWORD o\'rnatilmagan');
+  return { source: 'env', login: process.env.ADMIN_LOGIN || 'admin', password: P, v: 0 };
+}
+function adminPasswordOk(acc, password) {
+  return acc.source === 'db' ? checkPassword(String(password || ''), acc.hash) : safeEqual(String(password || ''), acc.password);
+}
+async function requirePassword(acc, password) {
+  if (!password) throw httpError(400, 'Tasdiqlash uchun joriy parolni kiriting');
+  if (!adminPasswordOk(acc, password)) throw httpError(403, 'Joriy parol noto\'g\'ri');
+}
+const DONE_STATUSES = ['done', 'cancelled', 'expired'];
+async function counted(q) { const r = await q; must(r); return r.count ?? 0; }
+
 module.exports = handler(async (req) => {
   const [a, b, c] = pathParts(req, '/api/admin');
   const m = req.method;
 
   if (a === 'login' && m === 'POST') {
     const { login, password } = body(req);
-    const L = process.env.ADMIN_LOGIN || 'admin', P = process.env.ADMIN_PASSWORD;
-    if (!P) throw httpError(500, 'Vercel sozlamalarida ADMIN_PASSWORD o\'rnatilmagan');
-    if (!safeEqual(String(login || '').trim(), L) || !safeEqual(String(password || ''), P)) throw httpError(401, 'Login yoki parol noto\'g\'ri');
-    return { token: sign({ role: 'admin' }, 60 * 60 * 24 * 7) };
+    const acc = await adminAccount();
+    const loginOk = safeEqual(String(login || '').trim().toLowerCase(), acc.login.toLowerCase());
+    const passOk = adminPasswordOk(acc, password);
+    if (!loginOk || !passOk) throw httpError(401, 'Login yoki parol noto\'g\'ri');
+    return { token: sign({ role: 'admin', v: acc.v }, 60 * 60 * 24 * 7) };
   }
 
-  requireRole(req, 'admin');
+  const me = requireRole(req, 'admin');
+  const acc = await adminAccount();
+  if ((me.v || 0) !== acc.v) throw httpError(401, 'Admin paroli o\'zgargan — qaytadan kiring');
+
+  // ---------------- Admin sozlamalari: login/parol ----------------
+  if (a === 'account' && !b) {
+    if (m === 'GET') return { login: acc.login, source: acc.source, changed_at: acc.changed_at || null };
+    if (m === 'PUT') {
+      const p = body(req);
+      await requirePassword(acc, p.current_password);
+      const login = str(p.login, 'Login', { min: 3, max: 32 }).toLowerCase();
+      if (!/^[a-z0-9_.]+$/.test(login)) throw httpError(400, 'Login faqat lotin harflari, raqam, _ va . dan iborat bo\'lsin');
+      const np = String(p.new_password || '');
+      if (np && np.length < 6) throw httpError(400, 'Yangi parol kamida 6 belgidan iborat bo\'lsin');
+      if (np && np !== String(p.new_password2 || '')) throw httpError(400, 'Yangi parollar bir xil emas');
+      const hash = np ? hashPassword(np) : (acc.source === 'db' ? acc.hash : hashPassword(acc.password));
+      const v = acc.v + 1;
+      await setSetting('admin', { login, password_hash: hash, v, changed_at: new Date().toISOString() });
+      return { ok: true, login, token: sign({ role: 'admin', v }, 60 * 60 * 24 * 7) };
+    }
+  }
+
+  // ---------------- Tarixni tozalash ----------------
+  // Barcha tarix: yakunlangan/bekor qilingan buyurtmalar (haydovchi va mijozlar safarlari), takliflar,
+  // abonent to'lovlari. Haydovchilar, mijozlar, bekatlar va sozlamalar o'chirilmaydi.
+  // Hozir davom etayotgan buyurtmalarga tegilmaydi.
+  if (a === 'history' && b === 'clear' && m === 'POST') {
+    await requirePassword(acc, body(req).password);
+    const orders = await counted(db().from('orders').delete({ count: 'exact' }).in('status', DONE_STATUSES));
+    const payments = await counted(db().from('subscription_payments').delete({ count: 'exact' }).gt('id', 0));
+    must(await db().from('drivers').update({ trips: 0, rating: 5 }).not('id', 'is', null));
+    return { ok: true, orders, payments };
+  }
+
+  // Bitta haydovchining tarixi: uning yakunlangan/bekor qilingan safarlari va abonent to'lovlari
+  if (a === 'drivers' && b && c === 'clear-history' && m === 'POST') {
+    await requirePassword(acc, body(req).password);
+    const d = must(await db().from('drivers').select('id,full_name').eq('id', b).maybeSingle());
+    if (!d) throw httpError(404, 'Haydovchi topilmadi');
+    const orders = await counted(db().from('orders').delete({ count: 'exact' }).eq('driver_id', b).in('status', DONE_STATUSES));
+    const payments = await counted(db().from('subscription_payments').delete({ count: 'exact' }).eq('driver_id', b));
+    must(await db().from('drivers').update({ trips: 0, rating: 5 }).eq('id', b));
+    return { ok: true, driver: d.full_name, orders, payments };
+  }
 
   // ---------------- Bosh sahifa statistikasi ----------------
   if (a === 'stats' && m === 'GET') {

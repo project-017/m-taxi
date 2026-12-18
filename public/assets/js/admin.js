@@ -6,7 +6,7 @@ const S = { section: 'dashboard', timers: [], routes: [], places: [], map: null 
 const SECTIONS = [
   ['Asosiy', [['dashboard', 'Boshqaruv paneli', 'dashboard'], ['map', 'Jonli xarita', 'map'], ['points', 'Bekatlar va manzillar', 'pin']]],
   ['Boshqaruv', [['drivers', 'Taksilar', 'car'], ['orders', 'Buyurtmalar', 'receipt'], ['clients', 'Mijozlar', 'users']]],
-  ['Sozlamalar', [['bot', 'Mijoz boti', 'bot'], ['prices', 'Masofa narxlari', 'route'], ['subscription', 'Abonent taksi', 'wallet']]]
+  ['Sozlamalar', [['bot', 'Mijoz boti', 'bot'], ['prices', 'Masofa narxlari', 'route'], ['subscription', 'Abonent taksi', 'wallet'], ['account', 'Admin sozlamalari', 'cog']]]
 ];
 const routeName = (id) => S.routes.find((r) => r.id === id)?.name || id;
 
@@ -636,3 +636,89 @@ VIEWS.subscription = async function () {
 };
 
 boot();
+
+// ---------- Admin sozlamalari: login/parol, tarixni tozalash ----------
+VIEWS.account = async function () {
+  const [acc, drivers] = await Promise.all([api('account'), api('drivers')]);
+  page().innerHTML = head('Admin sozlamalari', 'Kirish ma\'lumotlarini o\'zgartirish va tarixni tozalash') + `
+  <div class="grid-2 even">
+    <div class="card">
+      <div class="card-head"><h3>Login va parol</h3></div>
+      <p class="small muted" style="margin:-6px 0 14px">${acc.changed_at ? 'Oxirgi o\'zgartirish: ' + fmtDT(acc.changed_at) : 'Hozir Vercel sozlamalaridagi login/parol ishlatilmoqda. Shu yerda o\'zgartirsangiz, yangisi bazada saqlanadi.'}</p>
+      <form class="stack" id="accForm" autocomplete="off">
+        <div class="field"><label>Login</label><input class="input" name="login" value="${esc(acc.login)}" required autocomplete="username"></div>
+        <div class="form-grid">
+          <div class="field"><label>Yangi parol</label><input class="input" type="password" name="new_password" autocomplete="new-password" placeholder="o'zgartirmasangiz bo'sh qoldiring"></div>
+          <div class="field"><label>Yangi parol (takror)</label><input class="input" type="password" name="new_password2" autocomplete="new-password"></div>
+        </div>
+        <div class="field"><label>Joriy parol</label><input class="input" type="password" name="current_password" required autocomplete="current-password"><span class="hint">O'zgarishni tasdiqlash uchun</span></div>
+        <div><button class="btn primary">${icon('check')} Saqlash</button></div>
+      </form>
+    </div>
+    <div class="stack" style="gap:14px">
+      <div class="card danger-zone">
+        <div class="card-head"><h3>Admin tarixni tozalash</h3></div>
+        <p class="small muted" style="margin:-6px 0 14px">Barcha yakunlangan va bekor qilingan safarlar (haydovchilar va mijozlar tarixi, statistika, demo buyurtmalar) va abonent to'lovlari tarixi o'chiriladi. Haydovchilar reytingi va safarlar soni qaytadan boshlanadi.<br><b>O'chirilmaydi:</b> haydovchi va mijoz hisoblari, abonent muddatlari, bekatlar, narxlar, bot sozlamalari, hozir davom etayotgan buyurtmalar.</p>
+        <button class="btn danger" id="clearAll">${icon('trash')} Admin tarixni tozalash</button>
+      </div>
+      <div class="card danger-zone">
+        <div class="card-head"><h3>Haydovchilar tarixini tozalash</h3></div>
+        <p class="small muted" style="margin:-6px 0 14px">Tanlangan haydovchining barcha safarlari va abonent to'lovlari tarixi o'chiriladi, reytingi va safarlar soni qaytadan boshlanadi. Haydovchining o'zi va abonent muddati saqlanadi.</p>
+        ${drivers.length ? `<div class="field"><label>Haydovchi</label><select class="input" id="drvSel">
+          <option value="">— haydovchini tanlang —</option>
+          ${drivers.map((d) => `<option value="${esc(d.id)}">${esc(d.full_name)} · ${esc(d.car_number)} · ${d.trips} safar</option>`).join('')}
+        </select></div>
+        <button class="btn danger" id="clearDrv" style="margin-top:12px">${icon('trash')} Haydovchilar tarixini tozalash</button>`
+        : '<div class="empty small">Hali haydovchilar yo\'q</div>'}
+      </div>
+    </div>
+  </div>`;
+
+  $('#accForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    try {
+      const r = await api('account', 'PUT', f);
+      store(TOKEN, r.token);
+      toast('Saqlandi. Keyingi safar yangi login/parol bilan kirasiz');
+      VIEWS.account();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+
+  // Parol bilan tasdiqlash oynasi
+  const askPassword = (title, html, okText) => new Promise((resolve) => {
+    const m = modal({
+      title, width: 460,
+      body: `<div class="stack">${html}<div class="field"><label>Admin paroli</label><input class="input" type="password" id="cpw" autocomplete="current-password"><span class="hint">Bu amalni ortga qaytarib bo'lmaydi</span></div></div>`,
+      foot: `<button class="btn" data-close>Bekor qilish</button><button class="btn danger" data-ok>${okText}</button>`
+    });
+    const inp = $('#cpw', m); inp.focus();
+    const go = () => { if (!inp.value) return inp.focus(); m.close(); resolve(inp.value); };
+    $('[data-ok]', m).onclick = go;
+    inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+    $$('[data-close]', m).forEach((b) => b.addEventListener('click', () => resolve(null)));
+  });
+
+  $('#clearAll').onclick = async () => {
+    const pw = await askPassword('Admin tarixni tozalash', '<p style="margin:0">Barcha safarlar, mijozlar va haydovchilarning safar tarixi hamda abonent to\'lovlari <b>butunlay o\'chiriladi</b>.</p>', 'Hammasini tozalash');
+    if (!pw) return;
+    try {
+      const r = await api('history/clear', 'POST', { password: pw });
+      toast(`Tarix tozalandi: ${r.orders} ta buyurtma, ${r.payments} ta to'lov o'chirildi`);
+      VIEWS.account();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+
+  const sel = $('#drvSel');
+  if (sel) $('#clearDrv').onclick = async () => {
+    const d = drivers.find((x) => x.id === sel.value);
+    if (!d) { toast('Avval haydovchini tanlang', 'err'); sel.focus(); return; }
+    const pw = await askPassword('Haydovchi tarixini tozalash', `<p style="margin:0"><b>${esc(d.full_name)}</b> (${esc(d.car_number)}) ning barcha safarlari va abonent to'lovlari tarixi <b>butunlay o'chiriladi</b>.</p>`, 'Tozalash');
+    if (!pw) return;
+    try {
+      const r = await api(`drivers/${d.id}/clear-history`, 'POST', { password: pw });
+      toast(`${r.driver}: ${r.orders} ta safar, ${r.payments} ta to'lov o'chirildi`);
+      VIEWS.account();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+};
