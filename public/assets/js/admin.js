@@ -510,13 +510,20 @@ VIEWS.clients = async function () {
       <td><b>${c.orders.done}</b> <span class="faint small">/ ${c.orders.total} buyurtma</span></td>
       <td class="small nowrap">${fmtDate(c.created_at)}</td>
       <td class="small nowrap">${ago(c.last_seen)}</td>
-      <td><div class="td-actions">${c.blocked ? '<span class="badge red">Bloklangan</span>' : ''}<button class="btn sm ${c.blocked ? '' : 'danger'}" data-block="${c.id}">${c.blocked ? 'Blokdan chiqarish' : 'Bloklash'}</button></div></td>
+      <td><div class="td-actions">${c.blocked ? '<span class="badge red">Bloklangan</span>' : ''}<button class="btn sm ${c.blocked ? '' : 'danger'}" data-block="${c.id}">${c.blocked ? 'Blokdan chiqarish' : 'Bloklash'}</button><button class="btn sm danger icon-only" data-cdel="${c.id}" title="Mijozni o'chirish">${icon('trash')}</button></div></td>
     </tr>`).join('')}</tbody></table>` : `<div class="empty"><div class="big">👥</div>${list.length ? 'Hech narsa topilmadi' : 'Hali mijozlar yo\'q. Botni ulang va havolani qishloq aholisiga tarqating.'}</div>`}</div></div>`;
     const qi = $('#q');
     qi.oninput = () => { q = qi.value.toLowerCase().trim(); const pos = qi.selectionStart; draw(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); };
     $$('[data-block]').forEach((b) => (b.onclick = async () => {
       const c = list.find((x) => String(x.id) === b.dataset.block);
       try { await api('clients/' + c.id, 'PATCH', { blocked: !c.blocked }); c.blocked = !c.blocked; toast(c.blocked ? 'Bloklandi' : 'Blokdan chiqarildi'); draw(); } catch (e) { toast(e.message, 'err'); }
+    }));
+    $$('[data-cdel]').forEach((b) => (b.onclick = async () => {
+      const c = list.find((x) => String(x.id) === b.dataset.cdel);
+      const name = c.full_name || (c.username ? '@' + c.username : 'ID ' + c.id);
+      const ok = await confirmBox(`<b>${esc(name)}</b>${c.phone ? ' (' + fmtPhone(c.phone) + ')' : ''} butunlay o'chirilsinmi?<br><br>Faqat shu mijozning ma'lumotlari o'chadi: ism, telefon, uy manzili, saqlangan joylari, ${c.orders.total} ta buyurtmasi tarixi va shaxsiy promokodlari. Buni qaytarib bo'lmaydi.<br><br>Mijoz botga qayta kirsa, yangidan ro'yxatdan o'tadi.`, { ok: 'O\'chirish', danger: true });
+      if (!ok) return;
+      try { await api('clients/' + c.id, 'DELETE'); list = list.filter((x) => x.id !== c.id); toast(`${name} o'chirildi`); draw(); } catch (e) { toast(e.message, 'err'); }
     }));
   };
   draw();

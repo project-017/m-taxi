@@ -446,12 +446,24 @@ function regHomeView() {
 }
 
 // ---------- Asosiy oyna: qayerdan → qayerga → yo'nalish → qidirish ----------
+// «Qo'shimcha» tugmasi: tanlangan qo'shimchalar qisqa ko'rinadi, bosilsa sozlamalar ochiladi
+function extrasSummary(parcel, disc) {
+  const bits = [];
+  if (S.kind === 'other') bits.push('👤 Boshqa odam');
+  if (parcel) bits.push('📦 Pochta');
+  if (!parcel && S.pax > 1) bits.push(`${S.pax} kishi`);
+  if (S.when) bits.push('🕐 ' + whenLabel(S.when));
+  if (S.promo) bits.push('🎁 −' + num(disc));
+  if (S.comment) bits.push('💬 Izoh');
+  return `<button class="extras-btn ${S.showExtras ? 'open' : ''}" data-a="extras">
+    <span class="t"><b>${S.showExtras ? 'Qo\'shimchalarni yopish' : 'Qo\'shimcha'}</b><small>${bits.length ? esc(bits.join(' · ')) : 'Boshqa odamga, pochta, kishi soni, vaqt, promokod'}</small></span>
+    <span class="chev">${S.showExtras ? '▲' : '▼'}</span></button>`;
+}
 function mainView() {
   const r = routeById(S.routeId);
   const pickPlace = placeOf(S.pickup)?.id;
   const est = r ? estimate(r, S.pickup, S.dest) : null;
   const toPlace = r ? r.to_place : null;
-  const destChips = S.points.filter((p) => pointPlace(p) === toPlace).slice(0, 8);
   const h = homePt();
   const ri = S.routeInfo && S.dest ? S.routeInfo : null;
   const disc = est ? discountFor(est.price) : 0;
@@ -466,10 +478,8 @@ function mainView() {
       ${h ? `<button class="qchip home ${S.editPickup && km(h, S.pickup) < 0.08 ? 'on' : ''}" data-a="home">${icon('home')} Uyim</button>` : ''}
       <button class="qchip" data-a="locate">${icon('nav')} Men turgan joy</button>
       ${S.last && !S.dest ? `<button class="qchip" data-a="repeat">🔁 Oxirgi safar</button>` : ''}
-      ${savedPlaces().map((p) => `<button class="qchip fav" data-fav="${esc(p.id)}">⭐ ${esc(p.name)}</button>`).join('')}
-      ${destChips.map((p) => `<button class="qchip" data-pt="${p.id}">${KIND_EMOJI[p.kind] || '📍'} ${esc(p.name)}</button>`).join('')}
     </div>
-    <div class="tariffs">${S.routes.map((x) => {
+    <div class="tariffs">${(S.routes.some((x) => x.from_place === pickPlace) ? S.routes.filter((x) => x.from_place === pickPlace) : S.routes).map((x) => {
       const e = estimate(x, x.from_place === pickPlace ? S.pickup : placeById(x.from_place), x.id === S.routeId ? S.dest : null);
       const ok = x.from_place === pickPlace;
       return `<button class="tariff ${x.id === S.routeId ? 'on' : ''} ${ok ? '' : 'off'}" data-route="${x.id}">
@@ -477,6 +487,8 @@ function mainView() {
         <div class="pr">${e.from ? `${num(e.price)} <small>dan</small>` : `${num(e.price)} <small>so'm</small>`}</div></button>`;
     }).join('')}</div>
     ${ri ? `<div class="route-info"><span>${icon('route')} ${ri.km.toFixed(1)} km</span>${ri.min ? `<span>${icon('clock')} ~${ri.min} daqiqa yo'l</span>` : ''}</div>` : ''}
+    ${extrasSummary(parcel, disc)}
+    <div class="extras ${S.showExtras ? '' : 'hidden'}">
     <div class="who">
       <button class="${S.kind === 'me' ? 'on' : ''}" data-kind="me">🙋 O'zim</button>
       <button class="${S.kind === 'other' ? 'on' : ''}" data-kind="other">👤 Boshqa odam</button>
@@ -490,6 +502,7 @@ function mainView() {
     <div class="opts">
       <button class="opt-btn ${S.when ? 'on' : ''}" data-a="when">🕐 ${esc(whenLabel(S.when))}</button>
       <button class="opt-btn ${S.promo ? 'on' : ''}" data-a="promo">🎁 ${S.promo ? esc(S.promo.code) + (disc ? ' · −' + num(disc) : '') : 'Promokod'}</button>
+    </div>
     </div>
     <button class="cta" id="goBtn" ${r && r.from_place === pickPlace ? '' : 'disabled'}><span>${S.when ? 'Oldindan buyurtma' : parcel ? 'Pochta yuborish' : 'Haydovchi qidirish'}</span><span class="p">${est ? (disc ? `<s>${num(est.price)}</s> ` : '') + (est.from ? num(est.price - disc) + ' dan' : som(est.price - disc)) : ''}</span></button>`;
 }
@@ -953,6 +966,7 @@ function bindSheet() {
     const m = modal({ title: 'Haydovchiga izoh', body: `<textarea class="input" id="noteIn" rows="3" maxlength="200" placeholder="Masalan: 2 ta katta sumka bor" style="width:100%;padding:12px;height:auto">${esc(S.comment)}</textarea>`, foot: '<button class="btn primary" data-ok>Saqlash</button>', width: 420 });
     $('[data-ok]', m).onclick = () => { S.comment = $('#noteIn', m).value.trim(); m.close(); renderSheet(); };
   });
+  on('[data-a="extras"]', () => { S.showExtras = !S.showExtras; haptic(); renderSheet(); });
   on('#goBtn', (b) => order(b));
 
   // Buyurtma
@@ -1018,7 +1032,7 @@ async function order(btn) {
       scheduled_at: S.when, promo: S.promo?.code || ''
     });
     haptic('ok');
-    S.comment = ''; S.promo = null; S.kind = 'me'; S.other = { name: '', phone: '' };
+    S.comment = ''; S.promo = null; S.kind = 'me'; S.other = { name: '', phone: '' }; S.showExtras = false;
     if (res.order.status === 'scheduled') {
       S.scheduled = [...S.scheduled, res.order].sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
       toast(`Oldindan buyurtma qabul qilindi: ${whenLabel(S.when)}`);

@@ -334,6 +334,23 @@ module.exports = handler(async (req) => {
       return must(cl).map((x) => ({ ...x, orders: cnt[x.id] || { total: 0, done: 0 } }));
     }
     if (b && m === 'PATCH') return must(await db().from('clients').update({ blocked: !!body(req).blocked }).eq('id', b).select('id,blocked').single());
+    // Mijozni butunlay o'chirish: profil, uy manzili, saqlangan joylar, buyurtmalar tarixi
+    // (buyurtmalar, xabarlar va takliflar bazada "on delete cascade" bilan birga o'chadi) va shaxsiy promokodlar.
+    // Faqat shu bitta mijozning (id bo'yicha) ma'lumotlari o'chadi.
+    if (b && m === 'DELETE') {
+      const id = Number(b);
+      if (!Number.isSafeInteger(id) || id <= 0) throw httpError(400, 'Mijoz ID noto\'g\'ri');
+      const c = must(await db().from('clients').select('id,full_name').eq('id', id).maybeSingle());
+      if (!c) throw httpError(404, 'Mijoz topilmadi');
+      const active = must(await db().from('orders').select('id').eq('client_id', id).in('status', OPEN).limit(1));
+      if (active.length) throw httpError(409, `Mijozning faol buyurtmasi bor (#${active[0].id}). Avval uni bekor qiling`);
+      const { count: orders } = await db().from('orders').select('id', { count: 'exact', head: true }).eq('client_id', id);
+      must(await db().from('promos').delete().eq('client_id', id));
+      // Bu mijoz taklif qilgan, lekin hali bonus berilmagan do'stlar — bonus o'chirilgan hisobga yuborilmasin
+      must(await db().from('clients').update({ referred_by: null }).eq('referred_by', id).eq('ref_rewarded', false));
+      must(await db().from('clients').delete().eq('id', id));
+      return { ok: true, name: c.full_name, orders: orders || 0 };
+    }
   }
 
   // ---------------- Masofa narxlari (yo'nalishlar va nuqtalar) ----------------

@@ -208,3 +208,21 @@ a.cta { text-decoration: none; }
 .ref-link { display: flex; align-items: center; gap: 8px; background: #fff; border-radius: 12px; padding: 6px 6px 6px 12px; margin-bottom: 10px; }
 .ref-link span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .03em; }
+
+/* Soddalashtirilgan asosiy oyna: kattaroq yozuvlar, qo'shimchalar yashirin */
+.addr-row { padding: 14px 14px; }
+.addr-row .t small { font-size: 13px; }
+.addr-row .t b { font-size: 17px; }
+.qchip { padding: 11px 14px; font-size: 15px; border-radius: 14px; }
+.qchip .icon { width: 18px; height: 18px; }
+.tariff .nm { font-size: 14px; }
+.tariff .pr { font-size: 17px; }
+#goBtn { min-height: 60px; font-size: 18px; }
+.extras-btn { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 12px; padding: 12px 14px; border: 1.5px dashed var(--line); border-radius: 16px; background: #fff; text-align: left; cursor: pointer; }
+.extras-btn .t { flex: 1; min-width: 0; }
+.extras-btn .t b { display: block; font-size: 15px; }
+.extras-btn .t small { display: block; color: var(--ink-3); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.extras-btn .chev { color: var(--ink-3); font-size: 12px; }
+.extras-btn.open { border-style: solid; background: var(--bg); }
+.extras { margin-top: 4px; }
+.extras.hidden { display: none; }
