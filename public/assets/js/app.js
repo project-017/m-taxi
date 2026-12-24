@@ -142,7 +142,8 @@ async function init() {
       <button class="fab" id="histBtn" aria-label="Buyurtmalar">${icon('history')}</button>
     </div>
     <div class="sheet" id="sheet"></div>`;
-  new ResizeObserver(() => document.documentElement.style.setProperty('--sheet-h', $('#sheet').offsetHeight + 'px')).observe($('#sheet'));
+  new ResizeObserver(setSheetH).observe($('#sheet'));
+  initSheetDrag();
   $('#meBtn').onclick = () => S.client.registered && show('profile');
   $('#histBtn').onclick = () => S.client.registered && show('history');
 
@@ -306,10 +307,74 @@ async function useMyLocation() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+// ---------- Pastki panelni pastga surish: xaritani to'liq ko'rish ----------
+const PEEK = 96; // yig'ilgan panelning ko'rinib turadigan qismi (px)
+function setSheetH() {
+  const el = $('#sheet');
+  if (!el) return;
+  document.documentElement.style.setProperty('--sheet-h', (S.collapsed ? PEEK : el.offsetHeight) + 'px');
+}
+function collapseSheet(on, quiet) {
+  const el = $('#sheet');
+  if (!el) return;
+  el.style.transform = '';
+  if (S.collapsed === on) return;
+  S.collapsed = on;
+  el.classList.toggle('collapsed', on);
+  if (on) el.scrollTop = 0;
+  setSheetH();
+  if (!quiet) haptic();
+}
+function initSheetDrag() {
+  const el = $('#sheet');
+  let y0 = null, x0 = 0, dy = 0, dragging = false, fromHandle = false;
+  el.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    fromHandle = t.clientY - el.getBoundingClientRect().top < 40;
+    // Panel ichi pastga aylantirilgan bo'lsa — oddiy aylantirish (surish emas)
+    if (!fromHandle && !S.collapsed && el.scrollTop > 0) { y0 = null; return; }
+    y0 = t.clientY; x0 = t.clientX; dy = 0; dragging = false;
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    if (y0 == null) return;
+    const t = e.touches[0];
+    dy = t.clientY - y0;
+    if (!dragging) {
+      if (Math.abs(dy) < 8) return;
+      if (Math.abs(t.clientX - x0) > Math.abs(dy)) { y0 = null; return; } // gorizontal: tariflar, tugmalar qatori
+      if (!fromHandle && !S.collapsed && dy < 0) { y0 = null; return; } // yuqoriga: panel ichini aylantirish
+      dragging = true;
+      el.classList.add('dragging');
+    }
+    e.preventDefault();
+    const max = el.offsetHeight - PEEK;
+    const off = Math.max(0, Math.min(max, (S.collapsed ? max : 0) + dy));
+    el.style.transform = `translateY(${off}px)`;
+  }, { passive: false });
+  const end = () => {
+    if (y0 == null) return;
+    y0 = null;
+    if (!dragging) return;
+    dragging = false;
+    el.classList.remove('dragging');
+    S.sheetDragAt = Date.now();
+    collapseSheet(S.collapsed ? dy > -40 : dy > 70);
+  };
+  el.addEventListener('touchend', end);
+  el.addEventListener('touchcancel', end);
+  // Yig'ilgan panelga bosilsa ochiladi; tutqichga bosilsa (kompyuterda ham) yig'iladi/ochiladi
+  el.addEventListener('click', (e) => {
+    if (Date.now() - (S.sheetDragAt || 0) < 400) { e.stopPropagation(); e.preventDefault(); return; }
+    const onHandle = e.clientY - el.getBoundingClientRect().top < 22;
+    if (S.collapsed || onHandle) { e.stopPropagation(); e.preventDefault(); collapseSheet(!S.collapsed); }
+  }, true);
+}
+
 // ====================== Ko'rinishlar ======================
 function show(view) {
   const prev = S.view;
   S.view = view;
+  if (S.collapsed && view !== prev) collapseSheet(false, true);
   try { ['main', 'order', 'register', 'rate'].includes(view) ? TG.BackButton.hide() : TG.BackButton.show(); } catch {}
   if (view !== 'order') closeChat();
   if (view === 'order') { clearTrip(); drawCars(); }

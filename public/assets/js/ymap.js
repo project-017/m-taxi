@@ -233,6 +233,8 @@ const YM = (() => {
   class MapView2 {
     constructor(ym, map, host, opts) {
       this.ym = ym; this.map = map; this.host = host; this.opts = opts; this.v2 = true; this.tilted = false;
+      // Konteyner o'lchami o'zgarsa (masalan, pastki panel yig'ilsa) xarita moslashadi
+      try { this.ro = new ResizeObserver(() => { try { map.container.fitToViewport(); } catch {} }); this.ro.observe(host); } catch {}
       this.handlers = { click: [], moveend: [], movestart: [], zoom: [] };
       map.events.add('click', (e) => this._emit('click', from2(e.get('coords'))));
       map.events.add('actionbegin', () => this._emit('movestart'));
@@ -309,7 +311,7 @@ const YM = (() => {
       } catch (e) { console.warn('route2', e); }
       return { points: [a, b], real: false, km: km(a, b) * 1.25, min: null };
     }
-    destroy() { try { this.map.destroy(); } catch {} this.host.innerHTML = ''; }
+    destroy() { try { this.ro?.disconnect(); } catch {} try { this.map.destroy(); } catch {} this.host.innerHTML = ''; }
   }
 
   function placeholder(host, err) {

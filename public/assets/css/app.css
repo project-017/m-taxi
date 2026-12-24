@@ -186,3 +186,10 @@ body { background: #e9e5da; touch-action: manipulation; -webkit-tap-highlight-co
 .chat-in .input { flex: 1; }
 a.cta { text-decoration: none; }
 .cta .p { white-space: nowrap; }
+
+/* Pastki panelni surib yig'ish (xaritani to'liq ko'rish) */
+.sheet { transition: transform .28s cubic-bezier(.2,.8,.2,1); will-change: transform; }
+.sheet.dragging { transition: none; }
+.sheet.collapsed { transform: translateY(calc(100% - 96px)); overflow: hidden; cursor: pointer; }
+.sheet::before { width: 44px; height: 5px; cursor: grab; box-shadow: 0 0 0 10px transparent; }
+.sheet.collapsed::before { background: var(--ink-3); }
