@@ -75,6 +75,15 @@ async function scheduledList(clientId) {
 }
 
 // "Oxirgi safarni takrorlash" uchun
+// Mijoz har bir yo'nalishdan necha marta foydalangani (eng ko'p ishlatilgani birinchi chiqadi)
+async function routeUsage(clientId) {
+  const rows = must(await db().from('orders').select('route_id').eq('client_id', clientId)
+    .not('status', 'in', '(cancelled,expired)').order('created_at', { ascending: false }).limit(500));
+  const out = {};
+  for (const o of rows) if (o.route_id) out[o.route_id] = (out[o.route_id] || 0) + 1;
+  return out;
+}
+
 async function lastTrip(clientId) {
   return must(await db().from('orders').select('route_id,pickup_lat,pickup_lng,dest_lat,dest_lng,pickup_name,dest_name,passengers,kind')
     .eq('client_id', clientId).eq('status', 'done').order('finished_at', { ascending: false }).limit(1).maybeSingle());
@@ -95,9 +104,9 @@ module.exports = handler(async (req) => {
   // Ilova ochilganda: profil, yo'nalishlar, bekatlar, faol buyurtma
   if (a === 'boot' && m === 'GET') {
     await expireStale();
-    const [{ routes, places }, points, general, order, rate, waiting, scheduled, last] = await Promise.all([
+    const [{ routes, places }, points, general, order, rate, waiting, scheduled, last, usage] = await Promise.all([
       refs(), activePoints(), getSetting('general'), activeOrder(client.id), unrated(client.id),
-      getSetting('waiting'), scheduledList(client.id), lastTrip(client.id)
+      getSetting('waiting'), scheduledList(client.id), lastTrip(client.id), routeUsage(client.id)
     ]);
     const home = client.home_lat != null ? { lat: client.home_lat, lng: client.home_lng } : null;
     return {
@@ -105,7 +114,7 @@ module.exports = handler(async (req) => {
       tg: { first_name: user.first_name || '', last_name: user.last_name || '' },
       routes: routes.filter((r) => r.active), places, points, support: general,
       order, rate, cars: await nearbyCars(order ? null : home),
-      waiting, scheduled, last, reasons: RATE_REASONS,
+      waiting, scheduled, last, usage, reasons: RATE_REASONS,
       bot: bot.username || null
     };
   }

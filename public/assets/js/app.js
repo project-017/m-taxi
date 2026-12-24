@@ -132,7 +132,7 @@ async function init() {
   let b;
   try { b = await api('boot'); } catch (e) { return fatal(e.message); }
   Object.assign(S, { client: b.client, routes: b.routes, places: b.places, points: b.points, support: b.support || {}, bot: b.bot, cars: b.cars || [], order: b.order, rate: b.rate,
-    waiting: b.waiting || S.waiting, scheduled: b.scheduled || [], last: b.last || null, reasons: b.reasons || [] });
+    waiting: b.waiting || S.waiting, scheduled: b.scheduled || [], last: b.last || null, reasons: b.reasons || [], usage: b.usage || {} });
   if (S.order?.messages) S.chatSeen = Math.max(0, ...S.order.messages.map((m) => m.id));
   $('#app').innerHTML = `
     <div id="map"></div>
@@ -149,7 +149,8 @@ async function init() {
 
   const start = homePt() || MUDIN;
   S.pickup = start; S.pickupName = labelFor(start);
-  S.routeId = (S.routes.find((r) => r.from_place === placeOf(start)?.id) || S.routes[0] || {}).id;
+  const startPlace = placeOf(start)?.id;
+  S.routeId = (visibleRoutes(startPlace).find((r) => r.from_place === startPlace) || visibleRoutes(startPlace)[0] || S.routes[0] || {}).id;
   // Xarita kutilmaydi: panel darhol chiqadi, xarita yuklangach belgilar chiziladi
   mountMap(start).then(() => {
     drawStatic(); drawCars?.();
@@ -459,6 +460,16 @@ function extrasSummary(parcel, disc) {
     <span class="t"><b>${S.showExtras ? 'Qo\'shimchalarni yopish' : 'Qo\'shimcha'}</b><small>${bits.length ? esc(bits.join(' · ')) : 'Boshqa odamga, pochta, kishi soni, vaqt, promokod'}</small></span>
     <span class="chev">${S.showExtras ? '▲' : '▼'}</span></button>`;
 }
+// Ko'rsatiladigan yo'nalishlar: asosiy qishloqdan (eng ko'p yo'nalish chiqadigan joy — Mudin) chiqadiganlari doim,
+// mijoz boshqa joyda bo'lsa — o'sha joydan chiqadiganlari ham. Tartib: shu mijoz eng ko'p yurgani birinchi.
+function visibleRoutes(pickPlace) {
+  const cnt = {};
+  for (const r of S.routes) cnt[r.from_place] = (cnt[r.from_place] || 0) + 1;
+  const hub = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+  const use = S.usage || {};
+  return S.routes.filter((r) => r.from_place === hub || r.from_place === pickPlace)
+    .sort((a, b) => (use[b.id] || 0) - (use[a.id] || 0) || (a.sort ?? 0) - (b.sort ?? 0));
+}
 function mainView() {
   const r = routeById(S.routeId);
   const pickPlace = placeOf(S.pickup)?.id;
@@ -479,7 +490,7 @@ function mainView() {
       <button class="qchip" data-a="locate">${icon('nav')} Men turgan joy</button>
       ${S.last && !S.dest ? `<button class="qchip" data-a="repeat">🔁 Oxirgi safar</button>` : ''}
     </div>
-    <div class="tariffs">${(S.routes.some((x) => x.from_place === pickPlace) ? S.routes.filter((x) => x.from_place === pickPlace) : S.routes).map((x) => {
+    <div class="tariffs">${visibleRoutes(pickPlace).map((x) => {
       const e = estimate(x, x.from_place === pickPlace ? S.pickup : placeById(x.from_place), x.id === S.routeId ? S.dest : null);
       const ok = x.from_place === pickPlace;
       return `<button class="tariff ${x.id === S.routeId ? 'on' : ''} ${ok ? '' : 'off'}" data-route="${x.id}">
@@ -1032,7 +1043,7 @@ async function order(btn) {
       scheduled_at: S.when, promo: S.promo?.code || ''
     });
     haptic('ok');
-    S.comment = ''; S.promo = null; S.kind = 'me'; S.other = { name: '', phone: '' }; S.showExtras = false;
+    S.comment = ''; S.promo = null; S.kind = 'me'; S.other = { name: '', phone: '' }; S.showExtras = false; S.usage[r.id] = (S.usage[r.id] || 0) + 1;
     if (res.order.status === 'scheduled') {
       S.scheduled = [...S.scheduled, res.order].sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
       toast(`Oldindan buyurtma qabul qilindi: ${whenLabel(S.when)}`);
