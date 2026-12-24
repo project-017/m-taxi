@@ -5,6 +5,8 @@ const { sign, requireRole, hashPassword, checkPassword, safeEqual } = require('.
 const { tg } = require('./_lib/telegram');
 const { dayStartTashkent, handler, pathParts, body, num, str, cleanPhone, inRegion } = require('./_lib/util');
 const { OPEN, refs, cancelOrder, expireStale } = require('./_lib/orders');
+const { verifyInitData } = require('./_lib/tgauth');
+const { getAdminBot, isAdmin, setupAdminBot, createInvite, removeAdmin } = require('./_lib/adminbot');
 
 const DRIVER_COLS = 'id,full_name,phone,login,car_model,car_color,car_number,seats,status,route_ids,lat,lng,location_at,subscription_until,blocked,rating,trips,note,created_at';
 const now = () => new Date().toISOString();
@@ -96,6 +98,17 @@ module.exports = handler(async (req) => {
     const passOk = adminPasswordOk(acc, password);
     if (!loginOk || !passOk) throw httpError(401, 'Login yoki parol noto\'g\'ri');
     return { token: sign({ role: 'admin', v: acc.v }, 60 * 60 * 24 * 7) };
+  }
+
+  // Admin Mini App: Telegram initData admin bot tokeni bilan tekshiriladi, foydalanuvchi adminlar ro'yxatida bo'lsa kiradi
+  if (a === 'tg-login' && m === 'POST') {
+    const cfg = await getAdminBot();
+    if (!cfg.token) throw httpError(503, 'Admin bot ulanmagan');
+    const user = verifyInitData(String(body(req).initData || ''), cfg.token, 86400);
+    if (!user) throw httpError(401, 'Panelni admin bot orqali qayta oching');
+    if (!isAdmin(cfg, user.id)) throw httpError(403, 'Sizda administrator huquqi yo\'q');
+    const acc = await adminAccount();
+    return { token: sign({ role: 'admin', v: acc.v, tg: user.id }, 60 * 60 * 24), name: user.first_name || '' };
   }
 
   const me = requireRole(req, 'admin');
@@ -244,6 +257,23 @@ module.exports = handler(async (req) => {
     return must(await db().from('orders')
       .select('id, status, route_id, sos_at, pickup_lat, pickup_lng, clients(full_name, phone), drivers!orders_driver_id_fkey(full_name, car_number, phone, lat, lng)')
       .not('sos_at', 'is', null).is('sos_resolved_at', null).order('sos_at', { ascending: false }).limit(20));
+  }
+
+  // ---------------- Admin Telegram boti ----------------
+  if (a === 'adminbot') {
+    if (!b && m === 'GET') {
+      const cfg = await getAdminBot();
+      return { connected: !!cfg.token, username: cfg.username || null, admins: cfg.admins, notify: cfg.notify, me: me.tg || null };
+    }
+    if (!b && m === 'PUT') { const r = await setupAdminBot(body(req).token, req); return { connected: true, username: r.username }; }
+    if (b === 'invite' && m === 'POST') return createInvite();
+    if (b === 'notify' && m === 'PUT') {
+      const p = body(req), cfg = await getAdminBot();
+      const notify = { orders: p.orders !== false, sos: p.sos !== false, expired: p.expired !== false };
+      await setSetting('admin_bot', { ...cfg, notify });
+      return notify;
+    }
+    if (b === 'admins' && c && m === 'DELETE') { await removeAdmin(c); return { ok: true }; }
   }
 
   // ---------------- Promokodlar ----------------

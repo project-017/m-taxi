@@ -2,6 +2,7 @@
 const { db, must, httpError, getSetting, cached } = require('./db');
 const { roadKm, straightKm, quote, inRegion, som, fmtPhone } = require('./util');
 const { botSend } = require('./telegram');
+const { notifyAdmins } = require('./adminbot');
 
 const ACTIVE = ['accepted', 'arrived', 'ontrip'];
 const OPEN = ['searching', ...ACTIVE];
@@ -141,6 +142,13 @@ async function createOrder(client, { route, pax, pickup, dest, pickup_name = '',
   }).select('*').single());
   await db().from('clients').update({ lat: pickup.lat, lng: pickup.lng, last_seen: now() }).eq('id', client.id);
   const sent = when ? 0 : await dispatchOrder(order);
+  const icon = kind === 'parcel' ? '📦' : when ? '🕐' : '🆕';
+  await notifyAdmins('orders',
+    `${icon} <b>${kind === 'parcel' ? 'Pochta' : when ? 'Oldindan buyurtma' : 'Yangi buyurtma'} #${order.id}</b> · ${esc(route.name)}\n` +
+    `👤 ${esc(client.full_name || 'Mijoz')}${client.phone ? ' · ' + fmtPhone(client.phone) : ''}\n` +
+    `📍 ${esc(order.pickup_name || 'Xaritadagi nuqta')}${order.dest_name ? ' → ' + esc(order.dest_name) : ''}\n` +
+    `💰 ${som(order.price)}${when ? '\n🕐 ' + when.toLocaleString('ru-RU', { timeZone: 'Asia/Tashkent', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}` +
+    (when ? '' : `\n📡 ${sent} ta haydovchiga yuborildi`), order.id);
   return { order, sent };
 }
 
@@ -179,6 +187,9 @@ async function expireStale(force) {
   const expired = must(await db().from('orders').update({ status: 'expired', cancelled_at: now(), cancelled_by: 'system' })
     .eq('status', 'searching').lt('created_at', before).select('*'));
   for (const o of expired) await notifyClient(o, 'expired');
+  if (expired.length) {
+    await notifyAdmins('expired', `⌛ <b>Haydovchi topilmadi</b>: ${expired.map((o) => '#' + o.id).join(', ')}\n${cfg.expire_minutes} daqiqa ichida hech kim qabul qilmadi. Mijozga qo'ng'iroq qilib ko'ring.`, expired[0].id);
+  }
 }
 
 function driverCard(d) {

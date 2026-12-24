@@ -6,7 +6,7 @@ const S = { section: 'dashboard', timers: [], routes: [], places: [], map: null 
 const SECTIONS = [
   ['Asosiy', [['dashboard', 'Boshqaruv paneli', 'dashboard'], ['map', 'Jonli xarita', 'map'], ['points', 'Bekatlar va manzillar', 'pin']]],
   ['Boshqaruv', [['drivers', 'Taksilar', 'car'], ['orders', 'Buyurtmalar', 'receipt'], ['clients', 'Mijozlar', 'users'], ['promos', 'Promokodlar', 'gift']]],
-  ['Sozlamalar', [['bot', 'Mijoz boti', 'bot'], ['prices', 'Masofa narxlari', 'route'], ['subscription', 'Abonent taksi', 'wallet'], ['account', 'Admin sozlamalari', 'cog']]]
+  ['Sozlamalar', [['bot', 'Mijoz boti', 'bot'], ['adminbot', 'Admin boti', 'key'], ['prices', 'Masofa narxlari', 'route'], ['subscription', 'Abonent taksi', 'wallet'], ['account', 'Admin sozlamalari', 'cog']]]
 ];
 const routeName = (id) => S.routes.find((r) => r.id === id)?.name || id;
 
@@ -527,6 +527,49 @@ VIEWS.clients = async function () {
     }));
   };
   draw();
+};
+
+// ---------- Admin boti (telefondan boshqarish uchun Telegram Mini App) ----------
+VIEWS.adminbot = async function () {
+  const d = await api('adminbot');
+  page().innerHTML = head('Admin boti', 'Boshqaruv panelini telefonda, Telegram ichida ochish: statistika, buyurtmalar, bekat qo\'shish, haydovchi va mijozlar. Yangi buyurtma va SOS haqida xabar ham shu botga keladi.') + `
+  <div class="grid-2 even">
+    <div class="card"><div class="card-head"><h3>Bot</h3>${d.connected ? `<span class="badge green">Ulangan</span>` : '<span class="badge plain">Ulanmagan</span>'}</div>
+      ${d.connected ? `<p>Bot: <a href="https://t.me/${esc(d.username)}" target="_blank" rel="noopener"><b>@${esc(d.username)}</b></a></p>` : '<p class="small faint">@BotFather orqali alohida bot yarating (mijozlar botidan boshqa) va tokenini kiriting.</p>'}
+      <div class="field"><label>${d.connected ? 'Tokenni almashtirish' : 'Bot tokeni'}</label><input class="input mono" id="abTok" placeholder="123456789:AA..." autocomplete="off"></div>
+      <button class="btn primary" id="abSave">${d.connected ? 'Yangilash' : 'Ulash'}</button>
+      <p class="small faint" style="margin-top:10px">Token faqat bazada saqlanadi. Adminlar ro'yxati token almashganda ham saqlanib qoladi.</p>
+    </div>
+    <div class="card"><div class="card-head"><h3>Administratorlar</h3><span class="small faint">${d.admins.length} ta</span></div>
+      ${d.admins.length ? d.admins.map((a) => `<div class="pt-row"><div class="grow"><b>${esc(a.name)}</b><div class="small faint">ID ${esc(a.id)} · ${fmtDate(a.added_at)}</div></div><button class="btn sm danger" data-rm="${esc(a.id)}">Olib tashlash</button></div>`).join('') : '<p class="small faint">Hali hech kim yo\'q.</p>'}
+      <button class="btn dark" id="abInv" style="margin-top:12px" ${d.connected ? '' : 'disabled'}>➕ Taklif havolasi yaratish</button>
+      <div id="abLink" class="small" style="margin-top:10px;word-break:break-all"></div>
+      <p class="small faint">Havola bir martalik va 24 soat amal qiladi. Uni Telegram'da ochgan akkaunt admin bo'ladi — faqat ishonchli odamga yuboring.</p>
+    </div>
+  </div>
+  <div class="card" style="margin-top:16px"><div class="card-head"><h3>🔔 Xabarnomalar</h3></div>
+    ${[['orders', 'Har bir yangi buyurtma'], ['sos', 'SOS signallari'], ['expired', 'Haydovchi topilmagan buyurtmalar']].map(([k, t]) => `<label class="row" style="gap:10px;padding:6px 0;cursor:pointer"><input type="checkbox" data-nt="${k}" ${d.notify[k] ? 'checked' : ''}> ${t}</label>`).join('')}
+  </div>`;
+  $('#abSave').onclick = async () => {
+    const token = $('#abTok').value.trim();
+    if (!token) return toast('Tokenni kiriting', 'err');
+    try { const r = await api('adminbot', 'PUT', { token }); toast('@' + r.username + ' ulandi'); VIEWS.adminbot(); } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#abInv').onclick = async () => {
+    try {
+      const r = await api('adminbot/invite', 'POST');
+      $('#abLink').innerHTML = `<b>Havola:</b> <a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.link)}</a> <button class="btn sm" id="abCopy">Nusxa</button>`;
+      $('#abCopy').onclick = () => navigator.clipboard.writeText(r.link).then(() => toast('Nusxalandi'));
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $$('[data-rm]').forEach((b) => (b.onclick = async () => {
+    if (!(await confirmBox('Bu administrator Telegram paneliga kira olmaydi. Davom etilsinmi?', { ok: 'Olib tashlash', danger: true }))) return;
+    try { await api('adminbot/admins/' + b.dataset.rm, 'DELETE'); toast('Olib tashlandi'); VIEWS.adminbot(); } catch (e) { toast(e.message, 'err'); }
+  }));
+  $$('[data-nt]').forEach((c) => (c.onchange = async () => {
+    const body = {}; $$('[data-nt]').forEach((x) => (body[x.dataset.nt] = x.checked));
+    try { await api('adminbot/notify', 'PUT', body); toast('Saqlandi'); } catch (e) { toast(e.message, 'err'); }
+  }));
 };
 
 // ---------- Mijoz boti ----------

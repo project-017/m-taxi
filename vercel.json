@@ -50,6 +50,19 @@
           "value": "no-cache"
         }
       ]
+    },
+    {
+      "source": "/adminapp/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        },
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex"
+        }
+      ]
     }
   ]
 }

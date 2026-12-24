@@ -61,7 +61,7 @@ async function getSetting(key) {
     const row = must(await db().from('settings').select('value').eq('key', key).maybeSingle());
     return row ? row.value : {};
   };
-  const value = key === 'admin' ? await load() : await cached('setting:' + key, TTL, load);
+  const value = key === 'admin' || key === 'admin_bot' ? await load() : await cached('setting:' + key, TTL, load);
   return { ...(DEFAULTS[key] || {}), ...value };
 }
 

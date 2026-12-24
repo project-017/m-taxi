@@ -8,6 +8,7 @@ const {
   checkPromo, orderMessages, postMessage, RATE_REASONS
 } = require('./_lib/orders');
 const { parseRef, attachReferrer, referralInfo } = require('./_lib/referral');
+const { notifyAdmins } = require('./_lib/adminbot');
 
 const CLIENT_COLS = 'id,username,full_name,phone,home_lat,home_lng,home_note,places,blocked,created_at,referred_by';
 const DRIVER_PUBLIC = 'full_name,car_model,car_color,car_number,phone,rating,lat,lng,location_at';
@@ -202,6 +203,10 @@ module.exports = handler(async (req) => {
     if (c === 'sos' && m === 'POST') {
       if (!['accepted', 'arrived', 'ontrip'].includes(o.status)) throw httpError(409, 'SOS faqat faol safarda yuboriladi');
       must(await db().from('orders').update({ sos_at: new Date().toISOString(), sos_resolved_at: null }).eq('id', id));
+      const d = o.driver_id ? must(await db().from('drivers').select('full_name,car_number,phone').eq('id', o.driver_id).maybeSingle()) : null;
+      const h = (v) => String(v ?? '').replace(/[<>&]/g, (x) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[x]));
+      await notifyAdmins('sos', `🆘 <b>SOS! Buyurtma #${id}</b>\n\n👤 Mijoz: ${h(client.full_name || '—')} · +998${client.phone || ''}\n` +
+        (d ? `🚕 Haydovchi: ${h(d.full_name)} · ${h(d.car_number)} · +998${d.phone}\n` : '') + `\nDarhol bog'laning!`, id);
       return { ok: true };
     }
   }
