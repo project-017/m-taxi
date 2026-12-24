@@ -55,9 +55,13 @@ async function handleUpdate(bot, update) {
   };
   const openKb = appUrl ? { inline_keyboard: [[{ text: '🚕 m-taxi ilovasini ochish', web_app: { url: appUrl } }]] } : undefined;
   const welcome = (name) => send(
-    `Assalomu alaykum${name ? ', <b>' + esc(name) + '</b>' : ''}! 👋\n\n<b>m-taxi</b> — Mudin, Koson va Qarshi yo'nalishlarida taksi xizmati.\n\n` +
-    '🗺 Ilovada xaritadan joyingizni belgilaysiz, yo\'nalishni tanlaysiz va bir tugma bilan eng yaqin haydovchini chaqirasiz. ' +
-    'Haydovchi qayerdaligini va qachon yetib kelishini xaritada kuzatib turasiz.\n\n👇 Boshlash uchun tugmani bosing',
+    `Assalomu alaykum${name ? ', <b>' + esc(name) + '</b>' : ''}! 👋\n🚕 <b>Mudin M-Taksi</b>ga xush kelibsiz!\n\n` +
+    'Taksi chaqirish — atigi 3 qadam:\n' +
+    '1️⃣ Xaritada joyingizni belgilang\n' +
+    '2️⃣ Qayerga borishingizni tanlang\n' +
+    '3️⃣ «Haydovchi qidirish»ni bosing — qolganini biz hal qilamiz 😉\n\n' +
+    '🗺 Mashina qayerdaligini va qachon yetib kelishini jonli kuzatasiz.\n' +
+    '🕐 Oldindan buyurtma, 📦 pochta va 👤 yaqinlaringizga taksi ham bor.\n\n👇 Boshlash uchun tugmani bosing',
     openKb || menuKb
   ).then(() => send('Pastdagi menyudan ham foydalanishingiz mumkin.', menuKb));
 

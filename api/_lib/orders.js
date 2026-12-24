@@ -1,5 +1,5 @@
 // Buyurtmalar: yaratish, dispetcherlik, holat o'zgarishlari va mijozga Telegram xabarlari
-const { db, must, httpError, getSetting } = require('./db');
+const { db, must, httpError, getSetting, cached } = require('./db');
 const { roadKm, straightKm, quote, inRegion, som, fmtPhone } = require('./util');
 const { botSend } = require('./telegram');
 
@@ -9,16 +9,20 @@ const now = () => new Date().toISOString();
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const CITY_SPEED = 30; // km/soat — qishloq va shahar yo'llari uchun o'rtacha tezlik
 
+// Yo'nalishlar, aholi punktlari va bekatlar kam o'zgaradi — 15 soniya keshlanadi
 async function refs() {
-  const [routes, places] = await Promise.all([
-    db().from('routes').select('*').order('sort'),
-    db().from('places').select('*')
-  ]);
-  return { routes: must(routes), places: must(places) };
+  return cached('refs', 15000, async () => {
+    const [routes, places] = await Promise.all([
+      db().from('routes').select('*').order('sort'),
+      db().from('places').select('*')
+    ]);
+    return { routes: must(routes), places: must(places) };
+  });
 }
 
 async function activePoints() {
-  return must(await db().from('points').select('id,name,kind,place_id,lat,lng,note').eq('active', true).order('name'));
+  return cached('points', 15000, async () =>
+    must(await db().from('points').select('id,name,kind,place_id,lat,lng,note').eq('active', true).order('name')));
 }
 
 // Nuqtaga eng yaqin aholi punkti (Mudin, Koson, Qarshi)
@@ -163,7 +167,11 @@ async function activateScheduled() {
 }
 
 // Uzoq vaqt haydovchi topilmagan buyurtmalarni yopish
-async function expireStale() {
+// Har so'rovda emas, har bir server nusxasida ko'pi bilan 10 soniyada bir marta tekshiriladi
+let staleAt = 0;
+async function expireStale(force) {
+  if (!force && Date.now() - staleAt < 10000) return;
+  staleAt = Date.now();
   await activateScheduled();
   const cfg = await getSetting('dispatch');
   const before = new Date(Date.now() - cfg.expire_minutes * 60000).toISOString();

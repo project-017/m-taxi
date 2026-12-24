@@ -42,14 +42,32 @@ const DEFAULTS = {
   }
 };
 
+// Qisqa muddatli xotira (kesh): bir xil sozlama har so'rovda bazadan qayta o'qilmasin.
+// Admin hisobi (parol) keshlanmaydi — o'zgarishi darhol kuchga kirsin.
+const TTL = 15000;
+const cache = new Map();
+async function cached(key, ttl, load) {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < ttl) return hit.value;
+  const p = load();
+  cache.set(key, { at: Date.now(), value: p });
+  try { return await p; } catch (e) { cache.delete(key); throw e; }
+}
+const invalidate = (prefix = '') => { for (const k of cache.keys()) if (k.startsWith(prefix)) cache.delete(k); };
+
 async function getSetting(key) {
-  const row = must(await db().from('settings').select('value').eq('key', key).maybeSingle());
-  return { ...(DEFAULTS[key] || {}), ...(row ? row.value : {}) };
+  const load = async () => {
+    const row = must(await db().from('settings').select('value').eq('key', key).maybeSingle());
+    return row ? row.value : {};
+  };
+  const value = key === 'admin' ? await load() : await cached('setting:' + key, TTL, load);
+  return { ...(DEFAULTS[key] || {}), ...value };
 }
 
 async function setSetting(key, value) {
   must(await db().from('settings').upsert({ key, value, updated_at: new Date().toISOString() }));
+  invalidate('setting:' + key);
   return value;
 }
 
-module.exports = { db, must, httpError, getSetting, setSetting };
+module.exports = { db, must, httpError, getSetting, setSetting, cached, invalidate };

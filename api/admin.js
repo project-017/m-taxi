@@ -1,6 +1,6 @@
 // Admin sayti API — /api/admin/*
 const crypto = require('crypto');
-const { db, must, httpError, getSetting, setSetting } = require('./_lib/db');
+const { db, must, httpError, getSetting, setSetting, invalidate } = require('./_lib/db');
 const { sign, requireRole, hashPassword, checkPassword, safeEqual } = require('./_lib/auth');
 const { tg } = require('./_lib/telegram');
 const { dayStartTashkent, handler, pathParts, body, num, str, cleanPhone, inRegion } = require('./_lib/util');
@@ -39,6 +39,19 @@ function pointFields(p, places) {
 }
 
 // Botni sozlash: webhook, buyruqlar, tavsif va Mini App menyu tugmasi
+// Bot profilidagi matnlar: «Bu bot nima qila oladi?» (start bosishdan oldin) va qisqa tavsif
+const BOT_DESCRIPTION = [
+  '🚕 Mudin M-Taksi — qishlog\'imizning o\'z taksisi!',
+  '',
+  '📍 Xaritada joyingizni belgilang — eng yaqin haydovchi bir necha daqiqada eshigingiz oldida.',
+  '🗺 Mashina qayerdaligini jonli kuzating, narxni oldindan biling.',
+  '🕐 Oldindan buyurtma · 📦 Pochta yuborish · 👤 Yaqinlaringizga taksi',
+  '🛣 Mudin ichida · Qarshi · Koson',
+  '',
+  '👇 «Boshlash»ni bosing — 30 soniyada birinchi safarga tayyor!'
+].join('\n');
+const BOT_SHORT = '🚕 Mudin · Qarshi · Koson taksisi. Xaritada chaqiring, mashinani jonli kuzating!';
+
 async function setupBot(token, req, keep = {}) {
   const info = await tg(token, 'getMe');
   const base = (process.env.PUBLIC_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`).replace(/\/$/, '');
@@ -47,8 +60,8 @@ async function setupBot(token, req, keep = {}) {
   await tg(token, 'setWebhook', { url: base + '/api/bot', secret_token: secret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: !keep.secret });
   await tg(token, 'setChatMenuButton', { menu_button: { type: 'web_app', text: '🚕 Taksi', web_app: { url: app_url } } }).catch(() => {});
   await tg(token, 'setMyCommands', { commands: [{ command: 'start', description: 'Taksi chaqirish' }, { command: 'orders', description: 'Buyurtmalarim' }] }).catch(() => {});
-  await tg(token, 'setMyDescription', { description: 'm-taxi — Mudin, Koson va Qarshi yo\'nalishlarida taksi. Xaritadan joyingizni belgilang, eng yaqin haydovchi sizga keladi va uni xaritada kuzatib turasiz.' }).catch(() => {});
-  await tg(token, 'setMyShortDescription', { short_description: 'Mudin · Koson · Qarshi taksi xizmati' }).catch(() => {});
+  await tg(token, 'setMyDescription', { description: BOT_DESCRIPTION }).catch(() => {});
+  await tg(token, 'setMyShortDescription', { short_description: BOT_SHORT }).catch(() => {});
   return setSetting('bot', { token, secret, app_url, username: info.username, name: info.first_name, connected_at: keep.connected_at || now() });
 }
 
@@ -86,6 +99,8 @@ module.exports = handler(async (req) => {
   }
 
   const me = requireRole(req, 'admin');
+  // Admin biror narsani o'zgartirsa, shu nusxadagi kesh tozalanadi
+  if (m !== 'GET') invalidate();
   const acc = await adminAccount();
   if ((me.v || 0) !== acc.v) throw httpError(401, 'Admin paroli o\'zgargan — qaytadan kiring');
 
