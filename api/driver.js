@@ -1,4 +1,5 @@
 // Haydovchi sayti API — /api/driver/*
+const { rewardInviter } = require('./_lib/referral');
 const { db, must, httpError, getSetting } = require('./_lib/db');
 const { sign, requireRole, checkPassword } = require('./_lib/auth');
 const { dayStartTashkent, handler, pathParts, body, roadKm, num, inRegion } = require('./_lib/util');
@@ -197,6 +198,7 @@ module.exports = handler(async (req) => {
       const o = await transition(d, id, 'ontrip', 'done', 'finished_at');
       must(await db().from('drivers').update({ status: 'online', trips: d.trips + 1 }).eq('id', d.id));
       await notifyClient(o, 'done', d);
+      await rewardInviter(o);
       return o;
     }
     if (c === 'cancel') {

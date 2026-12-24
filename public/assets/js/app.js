@@ -416,7 +416,7 @@ function renderSheet() {
   else if (v === 'destmap') el.innerHTML = destMapView();
   else if (v === 'order') el.innerHTML = orderView();
   else if (v === 'rate') el.innerHTML = rateView();
-  else if (v === 'profile') el.innerHTML = profileView();
+  else if (v === 'profile') { el.innerHTML = profileView(); loadReferral(); }
   else if (v === 'scheduled') el.innerHTML = scheduledView();
   else if (v === 'history') { el.innerHTML = '<div class="loading"><div class="spinner"></div></div>'; historyView(); return; }
   bindSheet();
@@ -621,6 +621,7 @@ function profileView() {
       <button class="cta ghost" data-a="editHome">${icon('home')} Uy joyi</button>
     </div>
     <button class="cta ghost" data-a="history" style="margin-top:10px">${icon('history')} Buyurtmalar tarixi</button>
+    <div id="refBox">${refCard()}</div>
     <div class="sec-h">⭐ Saqlangan manzillar</div>
     ${savedPlaces().length ? `<div class="plist">${savedPlaces().map((p) => `<div class="pitem"><span class="ic">⭐</span><span class="t"><b>${esc(p.name)}</b><small>${esc(labelFor(p))}</small></span><button class="xbtn" data-favdel="${esc(p.id)}">${icon('trash')}</button></div>`).join('')}</div>`
       : '<div class="muted small">Manzilni xaritadan tanlaganda «⭐ Saqlash» tugmasini bosing (masalan: Ish, Bozor, Onamning uyi).</div>'}
@@ -764,14 +765,52 @@ function askWhen() {
     S.when = d.toISOString(); m.close(); haptic(); renderSheet();
   };
 }
+// ---------- Do'stni taklif qilish ----------
+async function loadReferral() {
+  try {
+    S.ref = await api('referral');
+    const box = $('#refBox');
+    if (box && S.view === 'profile') { box.innerHTML = refCard(); bindRef(box); }
+  } catch {}
+}
+function refCard() {
+  const r = S.ref;
+  if (!r) return '<div class="ref-card"><div class="muted small">🎁 Yuklanmoqda…</div></div>';
+  if (!r.enabled || !r.link) return '';
+  return `<div class="ref-card">
+    <div class="ref-top"><span class="ref-gift">🎁</span><div><b>Do'stlaringizni taklif qiling</b>
+      <small>Do'stingizga <b>${num(r.friend_amount)} so'm</b> chegirma, u birinchi safarini qilgach — sizga <b>${num(r.inviter_amount)} so'm</b> bonus!</small></div></div>
+    <div class="ref-stats"><div><b>${r.invited}</b><small>taklif qilgan</small></div><div><b>${r.rewarded}</b><small>safar qilgan</small></div><div><b>${num(r.earned)}</b><small>so'm bonus</small></div></div>
+    <div class="ref-link"><span>${esc(r.link.replace('https://', ''))}</span><button class="btn sm" data-ref="copy">Nusxa</button></div>
+    <button class="cta" data-ref="share">📤 Do'stlarga yuborish</button>
+    ${r.promos.length ? `<div class="sec-h" style="margin-top:14px">🎟 Mening promokodlarim</div>
+      <div class="plist">${r.promos.map((p) => `<div class="pitem"><span class="ic">🎟</span><span class="t"><b class="mono">${esc(p.code)}</b><small>−${num(p.amount)} so'm · ${new Date(p.expires_at).toLocaleDateString('ru-RU')} gacha</small></span></div>`).join('')}</div>
+      <div class="muted small">Buyurtma berishda «🎁 Promokod» tugmasini bosing — kod o'sha yerda tayyor turadi.</div>` : ''}
+  </div>`;
+}
+function bindRef(box) {
+  const r = S.ref;
+  $('[data-ref="copy"]', box)?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(r.link); toast('Havola nusxalandi'); haptic('ok'); }
+    catch { toast(r.link); }
+  });
+  $('[data-ref="share"]', box)?.addEventListener('click', () => {
+    const text = `🚕 Mudin M-Taksi — taksini xaritadan bir tugma bilan chaqiring! Shu havola orqali kirsangiz, birinchi safarga ${num(r.friend_amount)} so'm chegirma 🎁`;
+    const url = 'https://t.me/share/url?url=' + encodeURIComponent(r.link) + '&text=' + encodeURIComponent(text);
+    try { TG.openTelegramLink(url); } catch { window.open(url, '_blank'); }
+    haptic();
+  });
+}
 function askPromo() {
   const m = modal({
     title: '🎁 Promokod',
-    body: `<input class="input" id="promoIn" maxlength="20" placeholder="Masalan: YANGI" value="${esc(S.promo?.code || '')}" style="text-transform:uppercase">`,
+    body: `${(S.ref?.promos || []).length ? `<div class="muted small" style="margin-bottom:6px">Sizning promokodlaringiz:</div><div class="chips" style="margin-bottom:10px">${S.ref.promos.map((p) => `<button class="rchip" data-code="${esc(p.code)}">🎟 ${esc(p.code)} · −${num(p.amount)}</button>`).join('')}</div>` : ''}
+      <input class="input" id="promoIn" maxlength="20" placeholder="Masalan: YANGI" value="${esc(S.promo?.code || '')}" style="text-transform:uppercase">`,
     foot: `${S.promo ? '<button class="btn" data-del>Olib tashlash</button>' : ''}<button class="btn primary" data-ok>Qo'llash</button>`,
     width: 380
   });
   $('[data-del]', m) && ($('[data-del]', m).onclick = () => { S.promo = null; m.close(); renderSheet(); });
+  $$('[data-code]', m).forEach((b) => (b.onclick = () => { $('#promoIn', m).value = b.dataset.code; $('[data-ok]', m).click(); }));
   $('[data-ok]', m).onclick = async () => {
     const code = $('#promoIn', m).value.trim().toUpperCase();
     if (!code) return toast('Promokodni yozing', 'err');
@@ -879,7 +918,7 @@ function bindSheet() {
   });
   on('[data-a="whoEdit"]', () => askOther(S.kind));
   on('[data-a="when"]', () => askWhen());
-  on('[data-a="promo"]', () => askPromo());
+  on('[data-a="promo"]', async () => { if (!S.ref) { try { S.ref = await api('referral'); } catch {} } askPromo(); });
   on('[data-a="scheduled"]', () => show('scheduled'));
   on('[data-schedcancel]', async (b) => {
     if (!(await confirmBox('Oldindan buyurtma bekor qilinsinmi?', { ok: 'Bekor qilish', danger: true }))) return;

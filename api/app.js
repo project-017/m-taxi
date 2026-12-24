@@ -7,8 +7,9 @@ const {
   OPEN, refs, activePoints, detectRoute, etaMinutes, createOrder, cancelOrder, rateOrder, expireStale,
   checkPromo, orderMessages, postMessage, RATE_REASONS
 } = require('./_lib/orders');
+const { parseRef, attachReferrer, referralInfo } = require('./_lib/referral');
 
-const CLIENT_COLS = 'id,username,full_name,phone,home_lat,home_lng,home_note,places,blocked,created_at';
+const CLIENT_COLS = 'id,username,full_name,phone,home_lat,home_lng,home_note,places,blocked,created_at,referred_by';
 const DRIVER_PUBLIC = 'full_name,car_model,car_color,car_number,phone,rating,lat,lng,location_at';
 const point = (p, name) => {
   if (!p) return null;
@@ -27,6 +28,9 @@ async function auth(req) {
   let client = must(await db().from('clients').select(CLIENT_COLS).eq('id', user.id).maybeSingle());
   if (!client) {
     client = must(await db().from('clients').insert({ id: user.id, username: user.username || null, state: 'menu' }).select(CLIENT_COLS).single());
+    // Ilova taklif havolasi orqali ochilgan bo'lsa (startapp=ref_<id>)
+    const ref = parseRef(new URLSearchParams(req.headers['x-tg-init'] || '').get('start_param'));
+    if (ref) await attachReferrer(client, ref).catch((e) => console.error('ref attach', e.message));
   } else {
     db().from('clients').update({ last_seen: new Date().toISOString(), username: user.username || null }).eq('id', user.id).then(() => {});
   }
@@ -107,6 +111,9 @@ module.exports = handler(async (req) => {
   }
 
   // Ro'yxatdan o'tish / profilni yangilash: ism, telefon, uy joylashuvi
+  // Do'stni taklif qilish: havola, statistika va shaxsiy promokodlar
+  if (a === 'referral' && m === 'GET') return referralInfo(client.id, bot.username);
+
   if (a === 'profile' && m === 'PUT') {
     const p = body(req);
     const patch = {};

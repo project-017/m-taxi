@@ -421,10 +421,26 @@ VIEWS.orders = async function () {
 
 // ---------- Promokodlar ----------
 VIEWS.promos = async function () {
-  const list = await api('promos');
+  const [list, ref] = await Promise.all([api('promos'), api('referral')]);
+  const rs = ref.settings, rt = ref.totals;
   const st = (p) => (!p.active ? ['O\'chirilgan', 'plain'] : p.expires_at && new Date(p.expires_at) < new Date() ? ['Muddati tugagan', 'red'] : p.max_uses != null && p.uses >= p.max_uses ? ['Limit tugagan', 'red'] : ['Faol', 'green']);
   page().innerHTML = head('Promokodlar', 'Mijoz buyurtma berishda promokod kiritsa, narxdan chegirma qilinadi. Chegirma haydovchi oladigan narxdan ayiriladi.',
     `<button class="btn primary" id="addPromo">${icon('plus')} Yangi promokod</button>`) + `
+  <div class="card" style="margin-bottom:16px;padding:18px"><div class="card-head"><h3>🎁 Do'stni taklif qilish</h3><span class="badge ${rs.enabled ? 'green' : 'plain'}">${rs.enabled ? 'Faol' : 'O\'chirilgan'}</span></div>
+    <p class="small faint" style="margin:0 0 12px">Har bir mijozning shaxsiy havolasi bor (Mini App → Profil yoki botdagi «🎁 Do'st taklif qilish»). Do'st shu havola orqali kirsa, unga darhol chegirma promokodi beriladi. Do'st birinchi safarini yakunlagach, taklif qilgan mijozga bonus promokod Telegram orqali yuboriladi.</p>
+    <div class="form-grid">
+      <div class="field"><label>Do'stga chegirma (so'm)</label><input class="input" type="number" min="0" step="500" id="rFriend" value="${rs.friend_amount}"></div>
+      <div class="field"><label>Taklif qilganga bonus (so'm)</label><input class="input" type="number" min="0" step="500" id="rInv" value="${rs.inviter_amount}"></div>
+      <div class="field"><label>Promokod amal qilish muddati (kun)</label><input class="input" type="number" min="1" id="rDays" value="${rs.days}"></div>
+      <div class="field"><label>Holat</label><select class="input" id="rOn"><option value="1" ${rs.enabled ? 'selected' : ''}>Yoqilgan</option><option value="0" ${rs.enabled ? '' : 'selected'}>O'chirilgan</option></select></div>
+    </div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-top:12px">
+      <button class="btn primary" id="rSave">Saqlash</button>
+      <span class="small">👥 Taklif bilan kelganlar: <b>${rt.invited}</b> · 🚕 Safar qilganlar: <b>${rt.rewarded}</b> · 🎟 Berilgan kodlar: <b>${rt.codes}</b> · ishlatilgan: <b>${rt.used}</b> (−${som(rt.spent)})</span>
+    </div>
+    ${ref.top.length ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Eng faol taklif qiluvchilar</th><th>Telefon</th><th>Taklif qilgan</th><th>Safar qilgan</th></tr></thead><tbody>
+      ${ref.top.map((c) => `<tr><td>${esc(c.full_name || '—')}</td><td class="nowrap">${c.phone ? fmtPhone(c.phone) : '—'}</td><td>${c.invited}</td><td><b>${c.rewarded}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
+  </div>
   <div class="card"><div class="table-wrap">${list.length ? `<table><thead><tr><th>Kod</th><th>Chegirma</th><th>Foydalanildi</th><th>Bitta mijozga</th><th>Muddat</th><th>Holat</th><th></th></tr></thead><tbody>
   ${list.map((p) => { const [t, c] = st(p); return `<tr>
     <td><b class="mono">${esc(p.code)}</b>${p.note ? `<div class="small faint">${esc(p.note)}</div>` : ''}</td>
@@ -435,6 +451,12 @@ VIEWS.promos = async function () {
     <td><span class="badge ${c}">${t}</span></td>
     <td><div class="td-actions"><button class="btn sm" data-toggle="${esc(p.code)}">${p.active ? 'O\'chirish' : 'Yoqish'}</button><button class="btn sm danger icon-only" data-del="${esc(p.code)}" title="O'chirib tashlash">${icon('trash')}</button></div></td>
   </tr>`; }).join('')}</tbody></table>` : `<div class="empty"><div class="big">🎁</div>Hali promokodlar yo'q. Masalan, yangi mijozlar uchun «YANGI» — 5 000 so'm chegirma yarating.</div>`}</div></div>`;
+  $('#rSave').onclick = async () => {
+    try {
+      await api('referral', 'PUT', { enabled: $('#rOn').value === '1', friend_amount: Number($('#rFriend').value), inviter_amount: Number($('#rInv').value), days: Number($('#rDays').value) });
+      toast('Saqlandi'); VIEWS.promos();
+    } catch (e) { toast(e.message, 'err'); }
+  };
   $('#addPromo').onclick = () => {
     const m = modal({
       title: 'Yangi promokod',

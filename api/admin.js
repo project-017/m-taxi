@@ -59,7 +59,7 @@ async function setupBot(token, req, keep = {}) {
   const app_url = base + '/app/';
   await tg(token, 'setWebhook', { url: base + '/api/bot', secret_token: secret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: !keep.secret });
   await tg(token, 'setChatMenuButton', { menu_button: { type: 'web_app', text: '🚕 Taksi', web_app: { url: app_url } } }).catch(() => {});
-  await tg(token, 'setMyCommands', { commands: [{ command: 'start', description: 'Taksi chaqirish' }, { command: 'orders', description: 'Buyurtmalarim' }] }).catch(() => {});
+  await tg(token, 'setMyCommands', { commands: [{ command: 'start', description: 'Taksi chaqirish' }, { command: 'orders', description: 'Buyurtmalarim' }, { command: 'invite', description: 'Do\'st taklif qilish — bonus oling' }] }).catch(() => {});
   await tg(token, 'setMyDescription', { description: BOT_DESCRIPTION }).catch(() => {});
   await tg(token, 'setMyShortDescription', { short_description: BOT_SHORT }).catch(() => {});
   return setSetting('bot', { token, secret, app_url, username: info.username, name: info.first_name, connected_at: keep.connected_at || now() });
@@ -247,6 +247,37 @@ module.exports = handler(async (req) => {
   }
 
   // ---------------- Promokodlar ----------------
+  // ---------------- Do'stni taklif qilish ----------------
+  if (a === 'referral') {
+    if (m === 'PUT') {
+      const p = body(req);
+      return setSetting('referral', {
+        enabled: !!p.enabled,
+        friend_amount: num(p.friend_amount || 0, 'Do\'st uchun chegirma', { max: 1e6 }),
+        inviter_amount: num(p.inviter_amount || 0, 'Taklif qilgan uchun bonus', { max: 1e6 }),
+        days: num(p.days || 30, 'Amal qilish muddati', { min: 1, max: 365 })
+      });
+    }
+    if (m === 'GET') {
+      const [cfg, refs, bonus] = await Promise.all([
+        getSetting('referral'),
+        db().from('clients').select('id,full_name,phone,referred_by,ref_rewarded,created_at').not('referred_by', 'is', null).order('created_at', { ascending: false }).limit(5000).then(must),
+        db().from('promos').select('code,client_id,amount').not('client_id', 'is', null).then(must)
+      ]);
+      const codes = bonus.map((x) => x.code);
+      const used = codes.length ? must(await db().from('orders').select('promo_code,discount').in('promo_code', codes).not('status', 'in', '(cancelled,expired)')) : [];
+      const by = {};
+      for (const c of refs) { by[c.referred_by] ||= { invited: 0, rewarded: 0 }; by[c.referred_by].invited++; if (c.ref_rewarded) by[c.referred_by].rewarded++; }
+      const topIds = Object.entries(by).sort((x, y) => y[1].rewarded - x[1].rewarded || y[1].invited - x[1].invited).slice(0, 20).map(([id]) => Number(id));
+      const names = topIds.length ? must(await db().from('clients').select('id,full_name,phone').in('id', topIds)) : [];
+      return {
+        settings: cfg,
+        totals: { invited: refs.length, rewarded: refs.filter((c) => c.ref_rewarded).length, codes: bonus.length, used: used.length, spent: used.reduce((t, o) => t + (o.discount || 0), 0) },
+        top: topIds.map((id) => ({ ...(names.find((n) => Number(n.id) === id) || { id }), ...by[id] }))
+      };
+    }
+  }
+
   if (a === 'promos') {
     const fields = (p, partial) => {
       const out = {};
@@ -266,7 +297,7 @@ module.exports = handler(async (req) => {
     };
     if (!b && m === 'GET') {
       const [list, used] = await Promise.all([
-        db().from('promos').select('*').order('created_at', { ascending: false }),
+        db().from('promos').select('*').is('client_id', null).order('created_at', { ascending: false }),
         db().from('orders').select('promo_code, discount, status').not('promo_code', 'is', null).limit(20000)
       ]);
       const cnt = {};

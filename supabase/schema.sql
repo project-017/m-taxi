@@ -251,3 +251,12 @@ grant usage, select, update on all sequences in schema public to service_role;
 alter default privileges in schema public grant select, insert, update, delete on tables to service_role;
 alter default privileges in schema public grant usage, select, update on sequences to service_role;
 notify pgrst, 'reload schema';
+
+-- ---------------------------------------------------------------------
+-- Do'stni taklif qilish (referal)
+-- ---------------------------------------------------------------------
+alter table clients add column if not exists referred_by  bigint;                           -- kim taklif qilgan
+alter table clients add column if not exists ref_rewarded boolean not null default false;   -- taklif qilganga bonus berildimi
+alter table promos  add column if not exists client_id    bigint;                           -- shaxsiy promokod egasi (bo'sh = umumiy)
+create index if not exists clients_referred_by_idx on clients(referred_by);
+create index if not exists promos_client_idx on promos(client_id);

@@ -31,6 +31,7 @@ const DEFAULTS = {
   bot: {},
   general: { support_phone: '', support_username: '' },
   waiting: { free_min: 3, per_min: 500 },
+  referral: { enabled: true, friend_amount: 5000, inviter_amount: 5000, days: 30 },
   dispatch: { radius_km: 8, nearest_count: 5, open_after_seconds: 60, expire_minutes: 20, location_fresh_minutes: 30 },
   subscription: {
     trial_days: 3,

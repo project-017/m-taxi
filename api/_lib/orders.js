@@ -80,6 +80,7 @@ async function checkPromo(rawCode, clientId, price) {
   const p = must(await db().from('promos').select('*').eq('code', code).maybeSingle());
   if (!p || !p.active) throw httpError(400, 'Bunday promokod topilmadi');
   if (p.expires_at && new Date(p.expires_at) < new Date()) throw httpError(400, 'Promokod muddati tugagan');
+  if (p.client_id && Number(p.client_id) !== Number(clientId)) throw httpError(400, 'Bu shaxsiy promokod boshqa mijozga tegishli');
   const used = (q) => q.eq('promo_code', code).not('status', 'in', '(cancelled,expired)');
   const [{ count: total }, { count: mine }] = await Promise.all([
     used(db().from('orders').select('id', { count: 'exact', head: true })),

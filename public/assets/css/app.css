@@ -193,3 +193,18 @@ a.cta { text-decoration: none; }
 .sheet.collapsed { transform: translateY(calc(100% - 96px)); overflow: hidden; cursor: pointer; }
 .sheet::before { width: 44px; height: 5px; cursor: grab; box-shadow: 0 0 0 10px transparent; }
 .sheet.collapsed::before { background: var(--ink-3); }
+
+/* Do'stni taklif qilish */
+.ref-card { margin-top: 14px; padding: 14px; border-radius: 18px; background: linear-gradient(135deg, #fff6d6, #ffe9a3); border: 1px solid #ffd96a; }
+.ref-top { display: flex; gap: 12px; align-items: flex-start; }
+.ref-top b { display: block; font-size: 15px; }
+.ref-top small { display: block; color: var(--ink-2); font-size: 13px; line-height: 1.4; margin-top: 2px; }
+.ref-top small b { display: inline; font-size: inherit; }
+.ref-gift { font-size: 30px; line-height: 1; }
+.ref-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+.ref-stats div { background: rgba(255,255,255,.75); border-radius: 12px; padding: 8px; text-align: center; }
+.ref-stats b { display: block; font-family: var(--display); font-size: 16px; }
+.ref-stats small { color: var(--ink-2); font-size: 11px; }
+.ref-link { display: flex; align-items: center; gap: 8px; background: #fff; border-radius: 12px; padding: 6px 6px 6px 12px; margin-bottom: 10px; }
+.ref-link span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .03em; }

@@ -6,8 +6,9 @@ const { safeEqual } = require('./_lib/auth');
 const { tg } = require('./_lib/telegram');
 const { som, cleanPhone, fmtPhone } = require('./_lib/util');
 const { OPEN, esc, refs, cancelOrder, rateOrder } = require('./_lib/orders');
+const { parseRef, attachReferrer, referralInfo } = require('./_lib/referral');
 
-const B = { orders: '📋 Buyurtmalarim', contact: '☎️ Aloqa', phone: '📱 Raqamni yuborish' };
+const B = { orders: '📋 Buyurtmalarim', contact: '☎️ Aloqa', phone: '📱 Raqamni yuborish', invite: '🎁 Do\'st taklif qilish' };
 const STATUS = {
   searching: '🔎 Haydovchi qidirilmoqda', accepted: '🚕 Haydovchi yo\'lda', arrived: '📍 Haydovchi yetib kelgan',
   ontrip: '🛣 Safarda', done: '✅ Yakunlangan', cancelled: '❌ Bekor qilingan', expired: '⌛ Haydovchi topilmagan'
@@ -49,6 +50,7 @@ async function handleUpdate(bot, update) {
     keyboard: [
       ...(appUrl ? [[{ text: '🚕 Taksi chaqirish', web_app: { url: appUrl } }]] : []),
       [{ text: B.orders }, { text: B.contact }],
+      [{ text: B.invite }],
       ...(client.phone ? [] : [[{ text: B.phone, request_contact: true }]])
     ],
     resize_keyboard: true
@@ -111,7 +113,31 @@ async function handleUpdate(bot, update) {
     return send(`✅ Raqamingiz saqlandi: <b>${fmtPhone(phone)}</b>`, { ...menuKb, keyboard: menuKb.keyboard.filter((r) => r[0].text !== B.phone) });
   }
 
-  if (text === '/start' || text.startsWith('/start ') || text === '/app') return welcome(client.full_name);
+  if (text === '/start' || text.startsWith('/start ') || text === '/app') {
+    const ref = parseRef(text.split(' ')[1]);
+    const gift = ref ? await attachReferrer(client, ref).catch((e) => { console.error('ref attach', e.message); return null; }) : null;
+    await welcome(client.full_name);
+    if (gift && gift.code) {
+      return send(`🎁 Sizni do'stingiz taklif qildi — birinchi safaringiz uchun sovg'a!\n\n<b>${som(gift.amount)}</b> chegirma promokodi:\n<code>${gift.code}</code>\n\nBuyurtma berishda «🎁 Promokod» tugmasini bosing — kod o'sha yerda tayyor turadi.`);
+    }
+    return;
+  }
+
+  if (text === B.invite || text === '/invite') {
+    const r = await referralInfo(client.id, bot.username);
+    if (!r.enabled || !r.link) return send('🎁 Taklif dasturi hozircha faol emas.');
+    const share = `https://t.me/share/url?url=${encodeURIComponent(r.link)}&text=${encodeURIComponent(`🚕 Mudin M-Taksi — taksini xaritadan bir tugma bilan chaqiring! Havola orqali kirsangiz, birinchi safarga ${som(r.friend_amount)} chegirma 🎁`)}`;
+    return send(
+      `🎁 <b>Do'stlaringizni taklif qiling!</b>\n\n` +
+      `👥 Do'stingiz havolangiz orqali kirsa — birinchi safariga <b>${som(r.friend_amount)}</b> chegirma oladi.\n` +
+      `💰 U birinchi safarini yakunlagach — sizga <b>${som(r.inviter_amount)}</b> bonus promokod beriladi.\n\n` +
+      `Sizning havolangiz:\n${r.link}\n\n` +
+      `📊 Taklif qilganlaringiz: <b>${r.invited}</b> · bonus olinganlar: <b>${r.rewarded}</b>` +
+      (r.promos.length ? `\n\n🎟 Ishlatilmagan promokodlaringiz:\n${r.promos.map((p) => `<code>${p.code}</code> — ${som(p.amount)}`).join('\n')}` : ''),
+      { inline_keyboard: [[{ text: '📤 Do\'stlarga yuborish', url: share }]] },
+      { link_preview_options: { is_disabled: true } }
+    );
+  }
 
   if (text === B.orders || text === '/orders') {
     const { routes } = await refs();
