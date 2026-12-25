@@ -75,7 +75,7 @@ const live = (fn, ms) => { S.timer = setInterval(() => fn().catch(() => {}), ms)
 // ====================== Asosiy: statistika, SOS ======================
 VIEW.home = async function () {
   const draw = async () => {
-    const [s, alerts, bot] = await Promise.all([api('stats'), api('alerts'), api('adminbot')]);
+    const [s, alerts, bot, queues] = await Promise.all([api('stats'), api('alerts'), api('adminbot'), api('queues').catch(() => [])]);
     if (S.tab !== 'home') return;
     const max = Math.max(1, ...s.days.map((d) => d.trips));
     $('#main').innerHTML = `
@@ -91,6 +91,13 @@ VIEW.home = async function () {
         <div class="tile" data-go="clients"><small>Mijozlar</small><b>${s.clients}</b><div class="sub">jami</div></div>
         ${s.drivers.expired ? `<div class="tile wide" data-go="drivers"><small>⚠️ Obunasi tugagan haydovchilar</small><b>${s.drivers.expired}</b></div>` : ''}
       </div>
+      ${queues.map((q) => `<div class="sec">🚏 ${esc(q.point.name)} <span class="small faint">· ${esc(q.name)}</span></div>
+        <div class="tile wide">
+          ${q.cars.length ? q.cars.map((c) => `<div class="rrow"><span><b>${c.position}.</b> ${esc(c.driver?.full_name || '—')} · ${esc(c.driver?.car_number || '')}<br><span class="small faint">${c.booked + c.extra_pax}/${c.seats} joy band${c.extra_pax ? ` (${c.extra_pax} ta ilovasiz)` : ''} · ${ago(c.joined_at)} turibdi</span></span>
+            <span style="display:flex;gap:6px">${c.driver?.phone ? `<a class="btn sm" href="tel:+998${esc(c.driver.phone)}">📞</a>` : ''}<button class="btn sm danger" data-qrm="${c.id}">✖</button></span></div>`).join('') : '<div class="note">Navbatda mashina yo\'q</div>'}
+          ${q.waiting_pax ? `<div class="note" style="color:var(--red)">⏳ ${q.waiting_pax} yo'lovchi mashina kutmoqda</div>` : ''}
+          ${q.onway.length ? `<div class="note">🛣 Yo'lda: ${q.onway.map((e) => esc(e.driver?.car_number || '')).join(', ')}</div>` : ''}
+        </div>`).join('')}
       <div class="sec">So'nggi 7 kun</div>
       <div class="tile wide"><small>Yakunlangan safarlar</small><div class="bars">${s.days.map((d) => `<div>${d.trips || ''}<i style="height:${Math.round((d.trips / max) * 70)}%"></i>${weekdayShort(d.day)}</div>`).join('')}</div>
         <div class="sub" style="margin-top:8px">Jami: ${s.days.reduce((a, d) => a + d.trips, 0)} ta · ${som(s.days.reduce((a, d) => a + d.sum, 0))} · abonent (30 kun): ${som(s.subscriptionMonth)}</div></div>
@@ -112,6 +119,10 @@ VIEW.home = async function () {
     $$('[data-nt]').forEach((c) => (c.onchange = async () => {
       const body = {}; $$('[data-nt]').forEach((x) => (body[x.dataset.nt] = x.checked));
       try { await api('adminbot/notify', 'PUT', body); haptic('ok'); toast('Saqlandi'); } catch (e) { toast(e.message, 'err'); }
+    }));
+    $$('[data-qrm]').forEach((b) => (b.onclick = async () => {
+      if (!(await confirmBox('Mashina navbatdan chiqarilsinmi? Unga band qilingan joylar keyingi mashinaga o\'tadi.', { ok: 'Chiqarish', danger: true }))) return;
+      try { await api('queues/' + b.dataset.qrm, 'DELETE'); toast('Navbatdan chiqarildi'); draw(); } catch (e) { toast(e.message, 'err'); }
     }));
     $$('[data-rmadm]').forEach((b) => (b.onclick = async () => {
       if (!(await confirmBox('Bu administrator panelga kira olmaydi. Davom etilsinmi?', { ok: 'Olib tashlash', danger: true }))) return;
@@ -146,7 +157,7 @@ VIEW.orders = async function () {
         ${o.drivers ? `<div class="ln">🚕 ${esc(o.drivers.full_name)} · ${esc(o.drivers.car_number)} · ${tel(o.drivers.phone)}</div>` : ''}
         ${o.comment ? `<div class="ln">💬 ${esc(o.comment)}</div>` : ''}
         <div class="hd" style="margin-top:8px"><span class="price">${som(o.price)}</span>${o.rating ? `<span>${'⭐'.repeat(o.rating)}</span>` : ''}</div>
-        ${['scheduled', 'searching', 'accepted', 'arrived'].includes(o.status) ? `<div class="acts"><a class="btn" href="tel:+998${esc(o.clients?.phone || '')}">📞 Mijoz</a><button class="btn danger" data-cancel="${o.id}">Bekor qilish</button></div>` : ''}
+        ${['scheduled', 'searching', 'queued', 'accepted', 'arrived'].includes(o.status) ? `<div class="acts"><a class="btn" href="tel:+998${esc(o.clients?.phone || '')}">📞 Mijoz</a><button class="btn danger" data-cancel="${o.id}">Bekor qilish</button></div>` : ''}
       </div>`).join('') : '<div class="empty-s"><span class="e">🧾</span>Buyurtmalar yo\'q</div>'}`;
     $$('[data-f]').forEach((b) => (b.onclick = () => { S.ordersFilter = b.dataset.f; S.hl = null; haptic(); draw(); }));
     $$('[data-cancel]').forEach((b) => (b.onclick = async () => {

@@ -252,3 +252,16 @@ body.map-short .brand-pill { opacity: 0; pointer-events: none; transform: transl
 .center-pin .head.eta b { font-family: var(--display); font-size: 16px; font-weight: 800; color: #15171c; }
 .center-pin .head.eta small { font-size: 9px; font-weight: 700; color: #15171c; margin-top: 1px; }
 .eta-txt { font-style: normal; color: var(--green); font-weight: 700; margin-left: 4px; }
+
+/* Navbatli yo'nalish (qaytish bekati) */
+.q-info { margin-top: 12px; background: var(--sun-soft); border: 1.5px solid var(--sun); border-radius: 16px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.q-top { display: flex; gap: 10px; align-items: flex-start; }
+.q-top b { display: block; font-size: 15px; }
+.q-top small { display: block; color: var(--ink-2); font-size: 13px; margin-top: 2px; line-height: 1.35; }
+.q-ic { font-size: 22px; line-height: 1; }
+.q-line { font-size: 14px; line-height: 1.45; background: var(--card); border-radius: 12px; padding: 9px 12px; }
+.q-map { border: 0; background: transparent; color: var(--ink); font-weight: 700; font-size: 14px; padding: 2px 0; text-align: left; cursor: pointer; text-decoration: underline; }
+.q-stop { display: flex; align-items: center; gap: 10px; background: var(--line-2); border-radius: 14px; padding: 10px 12px; margin: 10px 0; font-size: 20px; }
+.q-stop small { display: block; font-size: 12px; color: var(--ink-3); }
+.q-stop b { font-size: 15px; }
+.q-stop .cta { width: auto; margin: 0; padding: 10px 16px; font-size: 14px; }

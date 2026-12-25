@@ -52,6 +52,8 @@ async function nearbyCars(pt) {
     .map((d) => ({ lat: Math.round(d.lat * 1e4) / 1e4, lng: Math.round(d.lng * 1e4) / 1e4 }));
 }
 
+const Q = require('./_lib/queue');
+
 async function activeOrder(clientId) {
   const o = must(await db().from('orders').select(`*, drivers!orders_driver_id_fkey(${DRIVER_PUBLIC})`)
     .eq('client_id', clientId).in('status', OPEN).order('created_at', { ascending: false }).limit(1).maybeSingle());
@@ -61,7 +63,8 @@ async function activeOrder(clientId) {
   const pickup = { lat: o.pickup_lat, lng: o.pickup_lng };
   const out = { ...o, driver };
   if (driver && o.status === 'accepted') out.eta_min = etaMinutes(driver, pickup);
-  if (o.status !== 'searching') out.messages = await orderMessages(o.id);
+  if (!['searching', 'queued'].includes(o.status)) out.messages = await orderMessages(o.id);
+  if (o.status === 'queued' || o.queue_id) out.queue = await Q.orderQueueInfo(o);
   if (o.status === 'searching') {
     const { count } = await db().from('order_offers').select('order_id', { count: 'exact', head: true }).eq('order_id', o.id).eq('rejected', false);
     out.offered = count || 0;
@@ -109,13 +112,14 @@ module.exports = handler(async (req) => {
       refs(), activePoints(), getSetting('general'), activeOrder(client.id), unrated(client.id),
       getSetting('waiting'), scheduledList(client.id), lastTrip(client.id), routeUsage(client.id)
     ]);
+    const queues = await Q.clientQueues();
     const home = client.home_lat != null ? { lat: client.home_lat, lng: client.home_lng } : null;
     return {
       client: { ...client, registered: registered(client) },
       tg: { first_name: user.first_name || '', last_name: user.last_name || '' },
       routes: routes.filter((r) => r.active), places, points, support: general,
       order, rate, cars: await nearbyCars(order ? null : home),
-      waiting, scheduled, last, usage, reasons: RATE_REASONS,
+      waiting, scheduled, last, usage, queues, reasons: RATE_REASONS,
       bot: bot.username || null
     };
   }
@@ -183,7 +187,7 @@ module.exports = handler(async (req) => {
         : client.home_lat != null ? { lat: client.home_lat, lng: client.home_lng } : null;
       cars = await nearbyCars(pt);
     }
-    return { order, rate, cars, scheduled };
+    return { order, rate, cars, scheduled, queues: order ? undefined : await Q.clientQueues() };
   }
 
   if (a === 'orders' && b) {

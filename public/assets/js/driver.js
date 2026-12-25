@@ -70,6 +70,12 @@ async function refresh() {
     if (S.chatSeen == null || S.chatOrder !== d.current?.id) { S.chatSeen = lastId; S.chatOrder = d.current?.id; }
     const incoming = msgs.filter((x) => x.sender === 'client' && x.id > S.chatSeen);
     if (incoming.length && !S.chat?.isConnected) { beep(); navigator.vibrate?.([150, 80, 150]); toast('💬 Mijoz: ' + incoming[incoming.length - 1].text, 'info'); }
+    const qIds = (d.queue?.mine?.passengers || []).map((p) => p.id);
+    if (S.qIds && d.queue?.mine?.status === 'waiting' && qIds.some((id) => !S.qIds.includes(id))) {
+      beep(true); navigator.vibrate?.([200, 100, 200]); toast('🚏 Yangi yo\'lovchi joy band qildi!', 'info');
+    }
+    if (S.qFull === false && d.queue?.mine?.free === 0) { beep(true); toast('✅ Mashina to\'ldi! Jo\'nashingiz mumkin', 'info'); }
+    S.qIds = qIds; S.qFull = d.queue?.mine ? d.queue.mine.free === 0 : null;
     S.data = d;
     if (S.chat?.isConnected) refreshChat(); else S.chat = null;
     S.newIds = new Set(fresh.map((o) => o.id));
@@ -100,7 +106,7 @@ async function onPos(p) {
   const moved = L ? YM.km(L, pt) : Infinity;
   if (!L || Date.now() - L.t > (busy ? 8000 : 30000) || moved > (busy ? 0.03 : 0.08)) {
     S.lastSent = { ...pt, t: Date.now() };
-    api('location', 'POST', pt).catch(() => {});
+    api('location', 'POST', pt).then((r) => { if (r?.left_queue) { toast('Bekatdan uzoqlashganingiz uchun navbatdan chiqdingiz', 'err'); refresh(); } }).catch(() => {});
   }
 }
 
@@ -215,7 +221,7 @@ function render(force) {
     return;
   }
   destroyDriverMap();
-  const sig = JSON.stringify([S.tab, S.gps, d.driver.status, d.driver.route_ids, d.driver.subscription_until, d.driver.rating, d.today, d.current && [d.current.id, d.current.status, (d.current.messages || []).length, d.current.price], d.offers.map((o) => [o.id, o.to_client_km])]);
+  const sig = JSON.stringify([S.tab, S.gps, d.driver.status, d.driver.route_ids, d.driver.subscription_until, d.driver.rating, d.today, d.current && [d.current.id, d.current.status, (d.current.messages || []).length, d.current.price], d.offers.map((o) => [o.id, o.to_client_km]), d.queue]);
   if (!force && sig === S.sig) return;
   S.sig = sig;
   const drv = d.driver;
@@ -308,11 +314,13 @@ function homeView(d) {
       <div class="chips">${d.routes.map((r) => `<button class="chip ${drv.route_ids.includes(r.id) ? 'on' : ''}" data-route="${r.id}">${esc(r.name)}</button>`).join('')}</div></div>` : '';
 
   let main;
-  if (cur) main = tripView(cur);
+  const qm = d.queue?.mine;
+  if (qm) main = queueView(qm);
+  else if (cur) main = tripView(cur);
   else if (st === 'online' && d.offers.length) main = `<div class="sec-title">Yangi buyurtmalar <span class="badge yellow">${d.offers.length}</span></div>` + d.offers.map(offerCard).join('');
   else if (st === 'online') main = `<div class="empty-state"><div class="radar">${icon('search')}</div><h3>Buyurtma qidirilmoqda…</h3><div class="small">Yaqin atrofda mijoz taksi chaqirsa, ovozli signal chalinadi va buyurtma shu yerda paydo bo'ladi.</div></div>`;
   else main = `<div class="empty-state idle"><div class="radar">${icon('car')}</div><h3>Ishni boshlashga tayyormisiz?</h3><div class="small">Yo'nalishlarni tanlang va yuqoridagi yashil tugma bilan liniyaga chiqing.</div></div>`;
-  return alerts(d) + power + mini + main + routes;
+  return alerts(d) + power + mini + (qm || cur ? '' : queueJoin(d)) + main + (qm ? '' : routes);
 }
 
 function tripView(o) {
@@ -350,11 +358,79 @@ function tripView(o) {
     </div></div>`;
 }
 
+// ====================== Qaytish bekati navbati ======================
+// Bekat yonida bo'lsa «Navbatga turish», uzoqda bo'lsa — bekatgacha masofa va navbatdagi mashinalar soni
+function queueJoin(d) {
+  const list = (d.queue?.routes || []);
+  if (!list.length || d.driver.status !== 'online') return '';
+  return list.map((r) => `<div class="q-card ${r.near ? 'near' : ''}">
+    <div class="q-head"><div class="q-ic">🚏</div><div class="grow"><b>${esc(r.point.name)}</b>
+      <div class="small faint">${esc(r.name)} · navbatda ${r.cars} ta mashina${r.waiting_pax ? ` · <b style="color:var(--green)">${r.waiting_pax} yo'lovchi kutmoqda</b>` : ''}</div></div></div>
+    ${r.near ? `<button class="btn primary lg block" data-qjoin="${esc(r.route_id)}">Navbatga turish</button>`
+      : `<div class="q-far"><span>${r.distance_km != null ? `Bekatgacha ${r.distance_km < 1 ? Math.round(r.distance_km * 1000) + ' m' : r.distance_km.toFixed(1) + ' km'}` : 'Joylashuv aniqlanmagan'}</span>
+         <a class="btn sm" target="_blank" rel="noopener" href="${navLink(r.point.lat, r.point.lng)}">${icon('nav')} Bekatga yo'l</a></div>
+         <div class="tiny faint" style="margin-top:6px">Navbatga turish uchun bekatdan ${Math.round(r.join_km * 1000)} m ichida bo'ling</div>`}
+  </div>`).join('');
+}
+function queueView(q) {
+  const seatsUsed = q.booked + q.extra_pax;
+  const seatDots = Array.from({ length: q.seats }, (_, i) => `<i class="${i < q.booked ? 'app' : i < seatsUsed ? 'walk' : ''}"></i>`).join('');
+  const pax = q.passengers.map((p) => `<div class="client">
+      <div class="avatar">${p.kind === 'parcel' ? '📦' : esc(initials(p.name))}</div>
+      <div class="grow"><b>${esc(p.name)}</b>${p.pax > 1 ? ` <span class="badge plain">${p.pax} kishi</span>` : ''}
+        <div class="small faint">${fmtPhone(p.phone)}${p.dest_name ? ' · → ' + esc(p.dest_name) : ''} · ${num(p.price)} so'm</div>
+        ${p.comment ? `<div class="small muted">💬 ${esc(p.comment)}</div>` : ''}
+        ${p.recipient ? `<div class="small muted">📦 Qabul qiluvchi: ${esc(p.recipient.name)} · ${fmtPhone(p.recipient.phone)}</div>` : ''}</div>
+      ${p.phone ? `<a class="call" href="tel:+998${esc(p.phone)}" aria-label="Qo'ng'iroq">${icon('phone')}</a>` : ''}
+      ${q.status === 'waiting' ? `<button class="call noshow" data-noshow="${p.id}" title="Kelmadi" aria-label="Kelmadi">✖</button>` : ''}
+    </div>`).join('');
+  if (q.status === 'departed') {
+    return `<div class="q-card on">
+      <div class="q-head"><div class="q-ic">🛣</div><div class="grow"><b>Mudinga yo'ldasiz</b><div class="small faint">${esc(routeName(q.route_id))} · ${fmtTime(q.departed_at)} da jo'nadingiz</div></div></div>
+      <div class="trip-grid"><div><span>Yo'lovchilar</span><b>${seatsUsed} kishi</b></div><div><span>Ilova orqali (naqd)</span><b>${som(q.sum)}</b></div></div>
+      ${pax}
+      <button class="btn green lg block" data-qfinish>✅ Yetib keldik — safarni yakunlash</button>
+    </div>`;
+  }
+  const first = q.position === 1;
+  return `<div class="q-card on">
+    <div class="q-head"><div class="q-pos">${q.position || '—'}</div><div class="grow"><b>${first ? 'Siz navbatda birinchisiz' : `Navbatda ${q.position}-o'rindasiz`}</b>
+      <div class="small faint">🚏 ${esc(q.point?.name || '')} · ${first ? 'yo\'lovchilar sizga o\'tiradi' : `oldingizda ${q.ahead} ta mashina`}</div></div></div>
+    <div class="seats">${seatDots}</div>
+    <div class="row between small" style="margin:6px 0 12px"><span>🟢 ilovadan: <b>${q.booked}</b> · 🟡 o'zi kelgan: <b>${q.extra_pax}</b></span><span>Bo'sh: <b>${q.free}</b> / ${q.seats}</span></div>
+    ${q.free <= 0 ? '<div class="alert green">✅ <div><b>Mashina to\'ldi!</b> Yo\'lga chiqishingiz mumkin.</div></div>' : ''}
+    <div class="row" style="gap:8px;margin-bottom:12px">
+      <button class="btn grow" data-qextra="-1" ${q.extra_pax ? '' : 'disabled'}>− Ilovasiz</button>
+      <button class="btn grow" data-qextra="1" ${q.free > 0 ? '' : 'disabled'}>+ Ilovasiz yo'lovchi</button>
+    </div>
+    ${pax || '<div class="small muted" style="margin-bottom:12px">Hozircha ilova orqali joy band qilgan yo\'lovchi yo\'q. Band qilinsa, signal chalinadi.</div>'}
+    <button class="btn ${q.free <= 0 ? 'green' : 'dark'} lg block" data-qdepart ${seatsUsed ? '' : 'disabled'}>🚀 Jo'nash (${seatsUsed} yo'lovchi)</button>
+    <button class="btn ghost sm" data-qleave style="align-self:center;color:var(--red);margin-top:6px">Navbatdan chiqish</button>
+  </div>`;
+}
+
 function bindHome() {
+  $$('[data-qjoin]').forEach((b) => (b.onclick = () => act(async () => { await api('queue/join', 'POST', { route_id: b.dataset.qjoin }); toast('Navbatga turdingiz'); })));
+  $$('[data-qextra]').forEach((b) => (b.onclick = () => act(() => api('queue/extra', 'POST', { delta: Number(b.dataset.qextra) }))));
+  $$('[data-qdepart]').forEach((b) => (b.onclick = async () => {
+    const q = S.data.queue?.mine;
+    if (q && q.free > 0 && !(await confirmBox(`Mashinada ${q.free} ta bo'sh joy bor. Shunday jo'naysizmi?`, { ok: 'Jo\'nash' }))) return;
+    act(async () => { await api('queue/depart', 'POST'); toast('Oq yo\'l! Yo\'lovchilarga xabar yuborildi'); });
+  }));
+  $$('[data-qfinish]').forEach((b) => (b.onclick = () => act(async () => { const r = await api('queue/finish', 'POST'); toast(`Safar yakunlandi! ${r.orders} ta buyurtma`); })));
+  $$('[data-qleave]').forEach((b) => (b.onclick = async () => {
+    if (!(await confirmBox('Navbatdan chiqasizmi? Sizga band qilingan joylar keyingi mashinaga o\'tadi.', { ok: 'Chiqish', danger: true }))) return;
+    act(() => api('queue/leave', 'POST'));
+  }));
+  $$('[data-noshow]').forEach((b) => (b.onclick = async () => {
+    if (!(await confirmBox('Yo\'lovchi bekatga kelmadimi? Uning joyi bekor qilinadi va mijozga xabar boradi.', { ok: 'Kelmadi', danger: true }))) return;
+    act(() => api(`queue/noshow/${b.dataset.noshow}`, 'POST'));
+  }));
   const p = $('#power');
   if (p) p.onclick = () => act(async () => {
     try { S.audio ||= new (window.AudioContext || window.webkitAudioContext)(); S.audio.resume(); } catch {}
     const online = S.data.driver.status !== 'online';
+    if (!online && S.data.queue?.mine && !(await confirmBox('Liniyadan chiqsangiz, bekat navbatidan ham chiqasiz. Davom etasizmi?', { ok: 'Chiqish', danger: true }))) return;
     await api('status', 'POST', { online });
     toast(online ? 'Liniyaga chiqdingiz. Omad!' : 'Liniyadan chiqdingiz');
   });

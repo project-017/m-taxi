@@ -30,7 +30,7 @@ function daysLeft(until) {
 }
 
 const ORDER_STATUS = {
-  scheduled: ['Oldindan', 'violet'], searching: ['Qidirilmoqda', 'yellow'], accepted: ['Haydovchi yo\'lda', 'blue'], arrived: ['Yetib keldi', 'blue'],
+  scheduled: ['Oldindan', 'violet'], searching: ['Qidirilmoqda', 'yellow'], queued: ['Navbatda', 'yellow'], accepted: ['Haydovchi yo\'lda', 'blue'], arrived: ['Yetib keldi', 'blue'],
   ontrip: ['Safarda', 'violet'], done: ['Yakunlangan', 'green'], cancelled: ['Bekor qilingan', 'red'], expired: ['Topilmadi', 'plain']
 };
 const DRIVER_STATUS = { online: ['Liniyada', 'green'], busy: ['Buyurtmada', 'blue'], offline: ['Liniyada emas', 'plain'] };

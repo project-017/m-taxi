@@ -387,7 +387,7 @@ function ordersTable(list, compact) {
     <td>${badge(ORDER_STATUS, o.status)}${o.status === 'scheduled' && o.scheduled_at ? `<div class="tiny" style="margin-top:3px">🕐 ${fmtDT(o.scheduled_at)}</div>` : ''}${o.sos_at ? `<div class="tiny" style="margin-top:3px;color:var(--red);font-weight:700">🆘 SOS ${o.sos_resolved_at ? '(hal qilingan)' : ''}</div>` : ''}${o.rating ? `<div class="tiny" style="margin-top:3px">${'⭐'.repeat(o.rating)}</div>` : ''}${o.rating_reasons?.length ? `<div class="tiny faint" style="max-width:180px">${o.rating_reasons.map(esc).join(', ')}</div>` : ''}${o.rating_comment ? `<div class="tiny" style="max-width:180px">«${esc(o.rating_comment)}»</div>` : ''}</td>
     <td><div class="td-actions">
       <a class="btn sm icon-only" title="Xaritada ko'rish" target="_blank" rel="noopener" href="https://yandex.uz/maps/?pt=${o.pickup_lng},${o.pickup_lat}&z=16&l=map">${icon('pin')}</a>
-      ${['scheduled', 'searching', 'accepted', 'arrived', 'ontrip'].includes(o.status) ? `<button class="btn sm danger" data-cancel="${o.id}">Bekor</button>` : ''}
+      ${['scheduled', 'searching', 'queued', 'accepted', 'arrived', 'ontrip'].includes(o.status) ? `<button class="btn sm danger" data-cancel="${o.id}">Bekor</button>` : ''}
     </div></td></tr>`).join('')}</tbody></table></div>`;
 }
 function orderExtras(o) {
@@ -662,7 +662,8 @@ function roadKm(a, b) {
 const priceFor = (r, km) => Math.max(r.min_price, Math.round((r.base_price + r.per_km * km) / 1000) * 1000);
 
 VIEWS.prices = async function () {
-  const data = await api('routes');
+  const [data, allPoints] = await Promise.all([api('routes'), api('points').catch(() => [])]);
+  const stops = (Array.isArray(allPoints) ? allPoints : allPoints.points || []).filter((p) => p.kind === 'bekat');
   const routes = data.routes.map((r) => ({ ...r })), places = data.places.map((p) => ({ ...p })), dispatch = { ...data.dispatch }, waiting = { free_min: 3, per_min: 500, ...(data.waiting || {}) };
   const placeName = (id) => places.find((p) => p.id === id)?.name || id;
   const centerKm = (r) => { const a = places.find((p) => p.id === r.from_place), b = places.find((p) => p.id === r.to_place); return a && b ? roadKm(a, b) : 0; };
@@ -677,6 +678,14 @@ VIEWS.prices = async function () {
       ${['base_price', 'per_km', 'min_price'].map((k) => `<td><input class="input sm mono" type="number" min="0" step="500" data-i="${i}" data-k="${k}" value="${r[k]}"></td>`).join('')}
       <td class="nowrap" data-preview="${i}"></td></tr>`).join('')}
     </tbody></table></div>
+  </div>
+  <div class="card" style="margin-bottom:14px"><div class="card-head"><h3>🚏 Qaytish bekatlari (navbat)</h3><span class="small faint">Mashinalar bekatda navbat bilan yo'lovchi oladi</span></div>
+    <p class="small muted" style="margin:0 0 12px">Bekat tanlangan yo'nalishda mijoz joy band qiladi va bekatga kelib navbatdagi birinchi mashinaga o'tiradi. Haydovchi bekat yonida «Navbatga turish»ni bosadi, mashina to'lgach yoki o'zi xohlasa jo'naydi.</p>
+    <div class="table-wrap"><table><thead><tr><th>Yo'nalish</th><th>Navbat bekati</th></tr></thead><tbody>
+    ${routes.filter((r) => r.from_place !== r.to_place).map((r) => `<tr><td><b>${esc(r.name)}</b></td>
+      <td><select class="input sm" data-q="${esc(r.id)}"><option value="">— Navbatsiz (oddiy chaqiruv) —</option>${stops.map((p) => `<option value="${p.id}" ${Number(r.queue_point_id) === Number(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></td></tr>`).join('')}
+    </tbody></table></div>
+    ${stops.length ? '' : '<div class="small faint" style="margin-top:8px">Avval «Bekatlar» bo\'limida xaritada «Bekat» turidagi joy qo\'shing.</div>'}
   </div>
   <div class="grid-2 even">
     <div class="card"><div class="card-head"><h3>Narx kalkulyatori</h3></div>
@@ -725,6 +734,7 @@ VIEWS.prices = async function () {
   $$('input[data-p]').forEach((inp) => (inp.oninput = () => { places[inp.dataset.p][inp.dataset.k] = Number(inp.value); preview(); }));
   $$('input[data-d]').forEach((inp) => (inp.oninput = () => { dispatch[inp.dataset.d] = Number(inp.value); }));
   $$('input[data-w]').forEach((inp) => (inp.oninput = () => { waiting[inp.dataset.w] = Number(inp.value); }));
+  $$('select[data-q]').forEach((sel) => (sel.onchange = () => { const r = routes.find((x) => x.id === sel.dataset.q); r.queue_point_id = sel.value ? Number(sel.value) : null; }));
   $('#cr').onchange = preview; $('#ckm').oninput = preview;
   $('#cr').value = String(Math.max(0, routes.findIndex((r) => r.from_place !== r.to_place)));
   $('#ckm').value = Math.round(centerKm(routes[$('#cr').value]) * 2) / 2 || 5;

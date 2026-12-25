@@ -148,7 +148,7 @@ async function handleUpdate(bot, update) {
       const d = o.drivers;
       const t = `<b>#${o.id}</b> · ${esc(r?.name || o.route_id)}\n${STATUS[o.status]}\n💰 ${som(o.price)} · 👥 ${o.passengers} kishi\n🕒 ${new Date(o.created_at).toLocaleString('ru-RU', { timeZone: 'Asia/Tashkent', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` +
         (d && OPEN.includes(o.status) ? `\n🚗 ${esc(d.full_name)} · ${esc(d.car_number)} · ${fmtPhone(d.phone)}` : '');
-      const kb = ['searching', 'accepted', 'arrived'].includes(o.status) ? { inline_keyboard: [[{ text: '❌ Bekor qilish', callback_data: `cancel:${o.id}` }]] } : undefined;
+      const kb = ['searching', 'queued', 'accepted', 'arrived'].includes(o.status) ? { inline_keyboard: [[{ text: '❌ Bekor qilish', callback_data: `cancel:${o.id}` }]] } : undefined;
       await send(t, kb);
     }
     return;

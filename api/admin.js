@@ -384,6 +384,13 @@ module.exports = handler(async (req) => {
   }
 
   // ---------------- Masofa narxlari (yo'nalishlar va nuqtalar) ----------------
+  // Qaytish bekatlari navbati
+  if (a === 'queues') {
+    const Q = require('./_lib/queue');
+    if (m === 'GET') return Q.adminQueues();
+    if (m === 'DELETE' && b) return Q.adminRemove(Number(b));
+  }
+
   if (a === 'routes') {
     if (m === 'GET') return { ...(await refs()), dispatch: await getSetting('dispatch'), waiting: await getSetting('waiting') };
     if (m === 'PUT') {
@@ -393,7 +400,8 @@ module.exports = handler(async (req) => {
           base_price: num(r.base_price, 'Boshlang\'ich narx', { max: 10e6 }),
           per_km: num(r.per_km, 'Km narxi', { max: 1e6 }),
           min_price: num(r.min_price, 'Eng kam narx', { max: 10e6 }),
-          active: !!r.active
+          active: !!r.active,
+          ...('queue_point_id' in r ? { queue_point_id: r.queue_point_id ? Number(r.queue_point_id) : null } : {})
         }).eq('id', r.id));
       }
       for (const pl of p.places || []) {

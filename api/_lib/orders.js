@@ -5,7 +5,7 @@ const { botSend } = require('./telegram');
 const { notifyAdmins } = require('./adminbot');
 
 const ACTIVE = ['accepted', 'arrived', 'ontrip'];
-const OPEN = ['searching', ...ACTIVE];
+const OPEN = ['searching', 'queued', ...ACTIVE];
 const now = () => new Date().toISOString();
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const CITY_SPEED = 30; // km/soat — qishloq va shahar yo'llari uchun o'rtacha tezlik
@@ -122,6 +122,13 @@ async function createOrder(client, { route, pax, pickup, dest, pickup_name = '',
     if (person.name.length < 2) throw httpError(400, `${who} ismini yozing`);
     if (person.phone.length !== 9) throw httpError(400, `${who} telefon raqamini to'liq kiriting`);
   }
+  // Navbatli yo'nalish (qaytish bekati): yo'lovchi bekatga keladi, joy navbatdagi mashinadan band qilinadi
+  const qr = route.queue_point_id ? await require('./queue').queueRoute(route.id) : null;
+  if (qr) {
+    if (when) throw httpError(400, `«${route.name}» yo'nalishida mashinalar bekatdan navbat bilan jo'naydi — oldindan buyurtma berilmaydi`);
+    pickup = { lat: qr.point.lat, lng: qr.point.lng };
+    pickup_name = qr.point.name;
+  }
   if (!inRegion(pickup.lat, pickup.lng)) throw httpError(400, 'Chiqish joyi Qashqadaryo viloyatidan tashqarida');
   if (dest && !inRegion(dest.lat, dest.lng)) throw httpError(400, 'Manzil Qashqadaryo viloyatidan tashqarida');
   const { places } = await refs();
@@ -129,7 +136,7 @@ async function createOrder(client, { route, pax, pickup, dest, pickup_name = '',
   const pr = await checkPromo(promo, client.id, q.price);
   const order = must(await db().from('orders').insert({
     client_id: client.id, route_id: route.id,
-    status: when ? 'scheduled' : 'searching', scheduled_at: when ? when.toISOString() : null,
+    status: qr ? 'queued' : when ? 'scheduled' : 'searching', scheduled_at: when ? when.toISOString() : null,
     passengers: kind === 'parcel' ? 1 : Math.min(8, Math.max(1, Number(pax) || 1)),
     pickup_lat: pickup.lat, pickup_lng: pickup.lng,
     dest_lat: dest?.lat ?? null, dest_lng: dest?.lng ?? null,
@@ -141,14 +148,21 @@ async function createOrder(client, { route, pax, pickup, dest, pickup_name = '',
     distance_km: q.km, price: q.price - pr.discount
   }).select('*').single());
   await db().from('clients').update({ lat: pickup.lat, lng: pickup.lng, last_seen: now() }).eq('id', client.id);
-  const sent = when ? 0 : await dispatchOrder(order);
+  let sent = 0, assigned = null;
+  if (qr) {
+    const Q = require('./queue');
+    await Q.assign(route.id);
+    assigned = must(await db().from('orders').select('*').eq('id', order.id).single());
+    Object.assign(order, assigned);
+    sent = (await Q.routeQueue(route.id)).cars.length;
+  } else if (!when) sent = await dispatchOrder(order);
   const icon = kind === 'parcel' ? '📦' : when ? '🕐' : '🆕';
   await notifyAdmins('orders',
     `${icon} <b>${kind === 'parcel' ? 'Pochta' : when ? 'Oldindan buyurtma' : 'Yangi buyurtma'} #${order.id}</b> · ${esc(route.name)}\n` +
     `👤 ${esc(client.full_name || 'Mijoz')}${client.phone ? ' · ' + fmtPhone(client.phone) : ''}\n` +
     `📍 ${esc(order.pickup_name || 'Xaritadagi nuqta')}${order.dest_name ? ' → ' + esc(order.dest_name) : ''}\n` +
     `💰 ${som(order.price)}${when ? '\n🕐 ' + when.toLocaleString('ru-RU', { timeZone: 'Asia/Tashkent', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}` +
-    (when ? '' : `\n📡 ${sent} ta haydovchiga yuborildi`), order.id);
+    (qr ? `\n🚏 Navbat: ${esc(qr.point.name)} · ${order.queue_id ? 'mashinaga biriktirildi' : 'mashina kutilmoqda'}` : when ? '' : `\n📡 ${sent} ta haydovchiga yuborildi`), order.id);
   return { order, sent };
 }
 
@@ -182,6 +196,7 @@ async function expireStale(force) {
   if (!force && Date.now() - staleAt < 10000) return;
   staleAt = Date.now();
   await activateScheduled();
+  await require('./queue').expireQueued().catch((e) => console.error('queue expire', e));
   const cfg = await getSetting('dispatch');
   const before = new Date(Date.now() - cfg.expire_minutes * 60000).toISOString();
   const expired = must(await db().from('orders').update({ status: 'expired', cancelled_at: now(), cancelled_by: 'system' })
@@ -225,6 +240,23 @@ async function notifyClient(order, event, driver) {
       });
       break;
     }
+    case 'queue_assigned': {
+      const p = order._point;
+      await botSend('sendMessage', {
+        chat_id, parse_mode: 'HTML', reply_markup: kb(cancelRow),
+        text: `🚏 <b>Joyingiz band qilindi!</b> (buyurtma ${num})\n\n` +
+          `Navbatdagi mashina:\n🚗 ${esc(driver.car_color)} ${esc(driver.car_model)} — <b>${esc(driver.car_number)}</b>\n👤 ${esc(driver.full_name)} · 📞 ${fmtPhone(driver.phone)}\n\n` +
+          `📍 <b>${esc(p?.name || 'Bekat')}</b>ga kelib, shu mashinaga o'tiring. Mashina to'lgach yo'lga chiqadi.\n💰 Narx: <b>${som(order.price)}</b>`
+      });
+      if (p) await botSend('sendLocation', { chat_id, latitude: p.lat, longitude: p.lng }).catch(() => {});
+      break;
+    }
+    case 'queue_noshow':
+      await botSend('sendMessage', {
+        chat_id,
+        text: `⚠️ Haydovchi sizni bekatda topa olmadi, shuning uchun joyingiz (buyurtma ${num}) bekor qilindi.\nKerak bo'lsa, qaytadan joy band qiling.`
+      });
+      break;
     case 'ontrip':
       await botSend('sendMessage', {
         chat_id,
@@ -275,10 +307,11 @@ async function notifyClient(order, event, driver) {
 async function cancelOrder(orderId, by) {
   const [o] = must(await db().from('orders')
     .update({ status: 'cancelled', cancelled_at: now(), cancelled_by: by })
-    .eq('id', orderId).in('status', by === 'admin' ? ['scheduled', ...OPEN] : ['scheduled', 'searching', 'accepted', 'arrived'])
+    .eq('id', orderId).in('status', by === 'admin' ? ['scheduled', ...OPEN] : ['scheduled', 'searching', 'queued', 'accepted', 'arrived'])
     .select('*'));
   if (!o) throw httpError(409, 'Bu buyurtmani bekor qilib bo\'lmaydi');
-  if (o.driver_id) must(await db().from('drivers').update({ status: 'online' }).eq('id', o.driver_id).eq('status', 'busy'));
+  if (o.driver_id && !o.queue_id) must(await db().from('drivers').update({ status: 'online' }).eq('id', o.driver_id).eq('status', 'busy'));
+  if (o.queue_id || o.status === 'queued') await require('./queue').assign(o.route_id).catch(() => {});
   if (by === 'admin') await notifyClient(o, 'admin_cancelled');
   return o;
 }

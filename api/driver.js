@@ -3,6 +3,7 @@ const { rewardInviter } = require('./_lib/referral');
 const { db, must, httpError, getSetting } = require('./_lib/db');
 const { sign, requireRole, checkPassword } = require('./_lib/auth');
 const { dayStartTashkent, handler, pathParts, body, roadKm, num, inRegion } = require('./_lib/util');
+const Q = require('./_lib/queue');
 const { ACTIVE, refs, activePoints, expireStale, notifyClient, dispatchOrder, waitFee, orderMessages, postMessage } = require('./_lib/orders');
 
 const now = () => new Date().toISOString();
@@ -18,11 +19,11 @@ async function me(id) {
 
 async function currentOrder(driverId) {
   return must(await db().from('orders').select('*, clients(full_name, phone, username, home_lat, home_lng, home_note)')
-    .eq('driver_id', driverId).in('status', ACTIVE).order('accepted_at', { ascending: false }).limit(1).maybeSingle());
+    .eq('driver_id', driverId).in('status', ACTIVE).is('queue_id', null).order('accepted_at', { ascending: false }).limit(1).maybeSingle());
 }
 
-async function offersFor(d) {
-  if (d.status !== 'online' || !subActive(d) || !d.route_ids.length) return [];
+async function offersFor(d, inQueue) {
+  if (inQueue || d.status !== 'online' || !subActive(d) || !d.route_ids.length) return [];
   const cfg = await getSetting('dispatch');
   const since = new Date(Date.now() - cfg.expire_minutes * 60000).toISOString();
   const [orders, mine] = await Promise.all([
@@ -103,14 +104,15 @@ module.exports = handler(async (req) => {
   // Asosiy holat: profil, joriy buyurtma, takliflar (har 5 soniyada so'raladi)
   if (a === 'poll' && m === 'GET') {
     await expireStale();
+    const queue = await Q.driverQueue(d);
     const [current, offers, today, { routes }, general, taken, waiting] = await Promise.all([
-      currentOrder(d.id), offersFor(d), todayStats(d.id), refs(), getSetting('general'), takenByOthers(d), getSetting('waiting')
+      currentOrder(d.id), offersFor(d, !!queue.mine), todayStats(d.id), refs(), getSetting('general'), takenByOthers(d), getSetting('waiting')
     ]);
     if (current) {
       current.client = current.clients; delete current.clients;
       current.messages = await orderMessages(current.id);
     }
-    return { driver: d, current, offers, taken, today, routes: routes.filter((r) => r.active), support: general, waiting, serverTime: now() };
+    return { driver: d, current, offers, taken, today, queue, routes: routes.filter((r) => r.active), support: general, waiting, serverTime: now() };
   }
 
   if (a === 'status' && m === 'POST') {
@@ -118,6 +120,7 @@ module.exports = handler(async (req) => {
     if (d.status === 'busy') throw httpError(400, 'Faol buyurtmani yakunlamaguningizcha holatni o\'zgartirib bo\'lmaydi');
     if (online && !subActive(d)) throw httpError(402, 'Abonent to\'lovi muddati tugagan. Liniyaga chiqish uchun dispetcherga to\'lov qiling');
     if (online && !d.route_ids.length) throw httpError(400, 'Avval qaysi yo\'nalishlarda ishlashingizni tanlang');
+    if (!online) await Q.leaveQueue(d, 'offline');
     must(await db().from('drivers').update({ status: online ? 'online' : 'offline' }).eq('id', d.id));
     return { status: online ? 'online' : 'offline' };
   }
@@ -127,7 +130,8 @@ module.exports = handler(async (req) => {
     const lat = num(p.lat, 'Kenglik', { min: -90, max: 90 }), lng = num(p.lng, 'Uzunlik', { min: -180, max: 180 });
     if (!inRegion(lat, lng)) return { ok: true, outside: true };
     must(await db().from('drivers').update({ lat, lng, location_at: now() }).eq('id', d.id));
-    return { ok: true };
+    const left = await Q.checkDistance(d, { lat, lng }).catch(() => null);
+    return { ok: true, left_queue: !!left };
   }
 
   // Xarita: mijozlarning uylari, bekatlar va manzillar
@@ -140,6 +144,19 @@ module.exports = handler(async (req) => {
       homes: must(homes).map((h) => ({ id: h.id, name: h.full_name || 'Mijoz', lat: h.home_lat, lng: h.home_lng, note: h.home_note })),
       points, places
     };
+  }
+
+  // Qaytish bekati navbati
+  if (a === 'queue' && m === 'POST') {
+    if (b === 'join') {
+      if (!subActive(d)) throw httpError(402, 'Abonent to\'lovi muddati tugagan');
+      return Q.joinQueue(d, String(body(req).route_id || ''));
+    }
+    if (b === 'leave') return (await Q.leaveQueue(d)) || { ok: true };
+    if (b === 'extra') return { extra_pax: await Q.setExtra(d, Number(body(req).delta) || 0) };
+    if (b === 'depart') return Q.depart(d);
+    if (b === 'finish') return Q.finishTrip(d);
+    if (b === 'noshow' && c) return Q.noShow(d, Number(c));
   }
 
   if (a === 'routes' && m === 'PUT') {
@@ -161,6 +178,7 @@ module.exports = handler(async (req) => {
     if (c === 'accept') {
       if (d.status !== 'online') throw httpError(400, d.status === 'busy' ? 'Sizda faol buyurtma bor' : 'Avval liniyaga chiqing');
       if (!subActive(d)) throw httpError(402, 'Abonent to\'lovi muddati tugagan');
+      if (await Q.myEntry(d.id)) throw httpError(400, 'Siz bekat navbatidasiz. Buyurtma olish uchun avval navbatdan chiqing');
       const [o] = must(await db().from('orders').update({ status: 'accepted', driver_id: d.id, accepted_at: now() })
         .eq('id', id).eq('status', 'searching').in('route_id', d.route_ids).select('*'));
       if (!o) throw httpError(409, 'Kechikdingiz — buyurtmani boshqa haydovchi oldi yoki bekor qilindi');

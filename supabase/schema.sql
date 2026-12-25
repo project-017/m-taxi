@@ -156,7 +156,7 @@ create table if not exists points (
 -- ---------------------------------------------------------------------
 alter table orders drop constraint if exists orders_status_check;
 alter table orders add constraint orders_status_check
-  check (status in ('scheduled','searching','accepted','arrived','ontrip','done','cancelled','expired'));
+  check (status in ('scheduled','searching','queued','accepted','arrived','ontrip','done','cancelled','expired'));
 alter table orders add column if not exists kind            text not null default 'ride';  -- ride | parcel
 alter table orders add column if not exists passenger_name  text not null default '';      -- boshqa odam uchun taksi
 alter table orders add column if not exists passenger_phone text not null default '';
@@ -260,3 +260,34 @@ alter table clients add column if not exists ref_rewarded boolean not null defau
 alter table promos  add column if not exists client_id    bigint;                           -- shaxsiy promokod egasi (bo'sh = umumiy)
 create index if not exists clients_referred_by_idx on clients(referred_by);
 create index if not exists promos_client_idx on promos(client_id);
+
+-- ---------------------------------------------------------------------
+-- 5-versiya: qaytish bekatlarida navbat tizimi (Qarshi → Mudin, Koson → Mudin)
+-- ---------------------------------------------------------------------
+-- Yo'nalishning qaytish bekati: shu bekatda mashinalar navbat bilan yo'lovchi oladi
+alter table routes add column if not exists queue_point_id bigint references points(id) on delete set null;
+
+create table if not exists queue_entries (
+  id          bigserial primary key,
+  route_id    text not null references routes(id) on delete cascade,
+  driver_id   uuid not null references drivers(id) on delete cascade,
+  status      text not null default 'waiting' check (status in ('waiting','departed','done','left')),
+  extra_pax   integer not null default 0,           -- ilovasiz (bekatga o'zi kelgan) yo'lovchilar
+  joined_at   timestamptz not null default now(),
+  departed_at timestamptz,
+  finished_at timestamptz,
+  left_at     timestamptz
+);
+create unique index if not exists queue_one_live_idx on queue_entries(driver_id) where status in ('waiting','departed');
+create index if not exists queue_route_idx on queue_entries(route_id, status, joined_at);
+alter table queue_entries enable row level security;
+
+-- Joy band qilingan mashina (navbat yozuvi)
+alter table orders add column if not exists queue_id bigint references queue_entries(id) on delete set null;
+create index if not exists orders_queue_idx on orders(queue_id) where queue_id is not null;
+
+-- Mavjud bekatlarni yo'nalishlarga biriktirish (faqat hali biriktirilmagan bo'lsa)
+update routes set queue_point_id = (select id from points where active and kind = 'bekat' and name ilike 'Qarshi%Mudin%' order by id limit 1)
+  where id = 'qarshi_mudin' and queue_point_id is null;
+update routes set queue_point_id = (select id from points where active and kind = 'bekat' and name ilike 'Koson%Mudin%' order by id limit 1)
+  where id = 'koson_mudin' and queue_point_id is null;

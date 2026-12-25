@@ -8,7 +8,7 @@ const S = {
   regStep: 1, reg: {},
   pickup: null, pickupName: '', editPickup: true,
   dest: null, destName: '', routeId: null, pax: 1, comment: '',
-  order: null, rate: null, cars: [], skipRate: new Set(),
+  order: null, rate: null, cars: [], queues: {}, skipRate: new Set(),
   kind: 'me', other: { name: '', phone: '' }, when: null, promo: null,
   waiting: { free_min: 3, per_min: 0 }, scheduled: [], last: null, reasons: [], chatSeen: 0, chat: null,
   map: null, mk: { points: [], cars: [] }, line: null, routeInfo: null, routeKey: '', tick: 0, moving: false
@@ -161,7 +161,7 @@ async function init() {
   let b;
   try { b = await api('boot'); } catch (e) { return fatal(e.message); }
   Object.assign(S, { client: b.client, routes: b.routes, places: b.places, points: b.points, support: b.support || {}, bot: b.bot, cars: b.cars || [], order: b.order, rate: b.rate,
-    waiting: b.waiting || S.waiting, scheduled: b.scheduled || [], last: b.last || null, reasons: b.reasons || [], usage: b.usage || {} });
+    waiting: b.waiting || S.waiting, scheduled: b.scheduled || [], last: b.last || null, reasons: b.reasons || [], usage: b.usage || {}, queues: b.queues || {} });
   if (S.order?.messages) S.chatSeen = Math.max(0, ...S.order.messages.map((m) => m.id));
   $('#app').innerHTML = `
     <div id="map"></div>
@@ -611,7 +611,7 @@ function mainView() {
   const who = S.kind === 'other' && S.other.name ? S.other.name : parcel && S.other.name ? S.other.name : '';
   return `${S.scheduled.length ? `<button class="sched-bar" data-a="scheduled">🕐 Oldindan buyurtmalar: <b>${S.scheduled.length} ta</b><span>${esc(whenLabel(S.scheduled[0].scheduled_at))} ›</span></button>` : ''}
     <div class="addr">
-      <button class="addr-row" data-a="pickup"><span class="dot"></span><span class="t"><small>Qayerdan <em class="eta-txt" id="etaTxt" hidden></em></small><b>${esc(S.pickupName || 'Xaritada belgilang')}</b></span>${S.editPickup ? '' : `<span class="go">${icon('edit')}</span>`}</button>
+      <button class="addr-row" data-a="pickup"><span class="dot"></span><span class="t"><small>Qayerdan ${r && S.queues[r.id] ? '· 🚏 bekatdan' : '<em class="eta-txt" id="etaTxt" hidden></em>'}</small><b>${esc(r && S.queues[r.id] ? S.queues[r.id].point.name : S.pickupName || 'Xaritada belgilang')}</b></span>${S.editPickup ? '' : `<span class="go">${icon('edit')}</span>`}</button>
       <button class="addr-row" data-a="dest"><span class="sq"></span><span class="t"><small>Qayerga</small><b class="${S.dest ? '' : 'ph'}">${esc(S.dest ? S.destName : 'Qayerga borasiz?')}</b></span>${S.dest ? `<span class="go" data-a="clearDest">${icon('x')}</span>` : `<span class="go">${icon('search')}</span>`}</button>
     </div>
     <div class="quick">
@@ -626,6 +626,7 @@ function mainView() {
         <div class="ico">${ROUTE_ICON(x)}</div><div class="nm">${esc(x.name)}</div>
         <div class="pr">${e.from ? `${num(e.price)} <small>dan</small>` : `${num(e.price)} <small>so'm</small>`}</div></button>`;
     }).join('')}</div>
+    ${r && S.queues[r.id] ? queueCard(r, S.queues[r.id]) : ''}
     ${ri ? `<div class="route-info"><span>${icon('route')} ${ri.km.toFixed(1)} km</span>${ri.min ? `<span>${icon('clock')} ~${ri.min} daqiqa yo'l</span>` : ''}</div>` : ''}
     ${extrasSummary(parcel, disc)}
     <div class="extras ${S.showExtras ? '' : 'hidden'}">
@@ -640,12 +641,27 @@ function mainView() {
       <button class="note-btn" data-a="note">${S.comment ? '💬 ' + esc(S.comment) : parcel ? '💬 Pochta haqida izoh' : '💬 Haydovchiga izoh'}</button>
     </div>
     <div class="opts">
-      <button class="opt-btn ${S.when ? 'on' : ''}" data-a="when">🕐 ${esc(whenLabel(S.when))}</button>
+      ${r && S.queues[r.id] ? '' : `<button class="opt-btn ${S.when ? 'on' : ''}" data-a="when">🕐 ${esc(whenLabel(S.when))}</button>`}
       <button class="opt-btn ${S.promo ? 'on' : ''}" data-a="promo">🎁 ${S.promo ? esc(S.promo.code) + (disc ? ' · −' + num(disc) : '') : 'Promokod'}</button>
     </div>
     </div>
-    <button class="cta" id="goBtn" ${r && r.from_place === pickPlace ? '' : 'disabled'}><span>${S.when ? 'Oldindan buyurtma' : parcel ? 'Pochta yuborish' : 'Haydovchi qidirish'}</span><span class="p">${est ? (disc ? `<s>${num(est.price)}</s> ` : '') + (est.from ? num(est.price - disc) + ' dan' : som(est.price - disc)) : ''}</span></button>`;
+    <button class="cta" id="goBtn" ${r && r.from_place === pickPlace ? '' : 'disabled'}><span>${r && S.queues[r.id] ? (parcel ? 'Pochta yuborish' : 'Joy band qilish') : S.when ? 'Oldindan buyurtma' : parcel ? 'Pochta yuborish' : 'Haydovchi qidirish'}</span><span class="p">${est ? (disc ? `<s>${num(est.price)}</s> ` : '') + (est.from ? num(est.price - disc) + ' dan' : som(est.price - disc)) : ''}</span></button>`;
 }
+
+// Navbatli yo'nalish: mashinalar bekatdan navbat bilan jo'naydi
+function queueCard(r, q) {
+  const f = q.first;
+  const car = f ? `${esc([f.car_color, f.car_model].filter(Boolean).join(' '))} · <b>${esc(f.car_number)}</b>` : '';
+  return `<div class="q-info">
+    <div class="q-top"><span class="q-ic">🚏</span><div class="grow"><b>Bekatdan navbat bilan</b>
+      <small>Joy band qiling va «${esc(q.point.name)}»ga keling. Navbatdagi mashina to'lgach jo'naydi.</small></div></div>
+    <div class="q-line">${q.cars
+      ? (f ? `🚗 Navbatda <b>${q.cars} ta</b> mashina · birinchisida <b>${f.free} ta</b> bo'sh joy<br><span class="faint">${car}</span>` : `🚗 Navbatda ${q.cars} ta mashina, hammasi to'lgan — keyingi kelgan mashinaga joy band qilinadi`)
+      : `⏳ Hozir navbatda mashina yo'q. Band qilsangiz, birinchi kelgan mashinaga biriktirilasiz${q.waiting_pax ? ` (sizdan oldin ${q.waiting_pax} kishi)` : ''}`}</div>
+    <button class="q-map" data-a="qstop">📍 Bekatni xaritada ko'rish</button>
+  </div>`;
+}
+const walkLink = (p) => `https://yandex.uz/maps/?rtext=~${p.lat},${p.lng}&rtt=pd`;
 
 function destListView() {
   const r = routeById(S.routeId);
@@ -682,6 +698,24 @@ function orderView() {
       ${o.wait_fee ? `<div class="r"><span>Kutish to'lovi</span><b>+${som(o.wait_fee)}</b></div>` : ''}
       <div class="r"><span>Narx (naqd)</span><b>${som(o.price)}</b></div>
     </div>`;
+  if (o.status === 'queued') {
+    const q = o.queue || {};
+    const pt = q.point;
+    return `${d ? `<div class="eta"><div><h2>Joyingiz band ✅</h2><div class="muted small">Bekatga kelib, shu mashinaga o'tiring</div></div><span class="big">🚏</span></div>
+      <div class="drv"><div class="avatar">${esc(initials(d.full_name))}</div><div class="grow">
+        <b>${esc(d.full_name)} <span class="small faint">⭐ ${Number(d.rating).toFixed(1)}</span></b>
+        <div class="car">${esc([d.car_color, d.car_model].filter(Boolean).join(' '))}</div>
+        <span class="plate-big">${esc(d.car_number)}</span></div></div>
+      <div class="q-line">${q.position === 1 ? '🥇 Mashina navbatda <b>birinchi</b> — to\'lgach yo\'lga chiqadi' : q.position ? `Mashina navbatda <b>${q.position}-o'rinda</b>. Oldingi mashinalar jo'nagach, u yo'lga chiqadi` : ''}</div>`
+      : `<div class="search-anim"><div class="radar-sm">🚏</div><div><h2>Mashina kutilmoqda…</h2>
+        <div class="muted small">Navbatda bo'sh joyli mashina yo'q. Bekatga birinchi kelgan mashinaga biriktirilasiz${q.ahead_pax ? ` (sizdan oldin ${q.ahead_pax} kishi)` : ''}. Mashina biriktirilsa, Telegram'da xabar keladi.</div></div></div>`}
+      ${pt ? `<div class="q-stop"><span>📍</span><div class="grow"><small>Bekat</small><b>${esc(pt.name)}</b></div><a class="cta ghost" href="${walkLink(pt)}" target="_blank" rel="noopener">Yo'l</a></div>` : ''}
+      <div class="acts">
+        ${d?.phone ? `<a class="cta dark" href="tel:+998${esc(d.phone)}">${icon('phone')} Qo'ng'iroq</a>` : '<span></span>'}
+        <button class="cta red" data-a="cancel">Bekor qilish</button>
+      </div>
+      ${summary}`;
+  }
   if (o.status === 'searching') {
     return `<div class="search-anim"><div class="radar-sm">${icon('search')}</div><div>
         <h2>Haydovchi qidirilmoqda…</h2>
@@ -1046,6 +1080,7 @@ function bindSheet() {
     S.pickup = h; S.pickupName = 'Uyim'; autoRoute();
     S.map?.setView(h, 17); updatePin(); renderSheet(); drawRoutePreview(); haptic();
   });
+  on('[data-a="qstop"]', () => { const q = S.queues[S.routeId]; if (q && S.map) { S.map.setView(q.point, 17); collapseSheet?.(true); } });
   on('[data-a="locate"]', () => useMyLocation());
   on('[data-pt]', (b) => {
     const p = S.points.find((x) => String(x.id) === b.dataset.pt);
@@ -1188,6 +1223,7 @@ async function order(btn) {
     S.order = { ...res.order, offered: res.sent, driver: null, messages: [] };
     S.chatSeen = 0;
     show('order');
+    if (res.order.status === 'queued') loop(true);
   } catch (e) {
     haptic('err'); toast(e.message, 'err'); btn.disabled = false;
     if (e.status === 409) loop(true);
@@ -1206,6 +1242,12 @@ async function loop(force) {
     const prev = S.order;
     S.order = st.order;
     S.cars = st.cars || [];
+    if (st.queues) {
+      const sel = S.routeId && S.queues[S.routeId];
+      const changedQ = JSON.stringify(sel) !== JSON.stringify(st.queues[S.routeId]);
+      S.queues = st.queues;
+      if (changedQ && S.view === 'main') renderSheet();
+    }
     if (st.scheduled) {
       const before = S.scheduled.length;
       S.scheduled = st.scheduled;
@@ -1216,8 +1258,9 @@ async function loop(force) {
     if (newMsgs.length && !S.chat?.isConnected) { haptic('ok'); toast('💬 Haydovchi: ' + newMsgs[newMsgs.length - 1].text); }
     refreshChat();
     if (st.order) {
-      const changed = !prev || prev.id !== st.order.id || prev.status !== st.order.status;
-      if (changed && prev && prev.status !== st.order.status) { haptic('ok'); if (st.order.status === 'accepted') toast('Haydovchi topildi! 🚕'); if (st.order.status === 'arrived') toast('Haydovchi yetib keldi!'); }
+      const changed = !prev || prev.id !== st.order.id || prev.status !== st.order.status || prev.driver_id !== st.order.driver_id;
+      if (changed && prev && prev.status !== st.order.status) { haptic('ok'); if (st.order.status === 'accepted') toast('Haydovchi topildi! 🚕'); if (st.order.status === 'arrived') toast('Haydovchi yetib keldi!'); if (st.order.status === 'ontrip' && prev.status === 'queued') toast('Mashina yo\'lga chiqdi! 🛣'); }
+      if (prev && prev.id === st.order.id && st.order.status === 'queued' && !prev.driver_id && st.order.driver_id) { haptic('ok'); toast('Joyingiz mashinaga biriktirildi! 🚏'); }
       if (S.view !== 'order' && ['main', 'rate', 'dest', 'destmap', 'scheduled'].includes(S.view)) show('order');
       else if (S.view === 'order') {
         if (changed) { clearTrip(); renderOrderMap(true); } else renderOrderMap(false);
