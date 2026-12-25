@@ -238,3 +238,11 @@ html[data-theme="dark"] .tariff.on { background: var(--sun-soft); }
 .theme-seg { display: flex; background: var(--line-2); border-radius: 14px; padding: 4px; gap: 4px; margin-top: 8px; }
 .theme-seg button { flex: 1; border: 0; background: transparent; padding: 10px 4px; border-radius: 10px; font-weight: 700; font-size: 14px; cursor: pointer; color: var(--ink-2); }
 .theme-seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+
+/* Xarita: joylashuv tugmasi kattaroq, yuklanayotganda aylanadi */
+#map .ym-btn { width: 48px; height: 48px; border-radius: 50%; }
+#map .ym-btn.loc { color: var(--blue); }
+.ym-btn.busy svg, .qchip.busy .icon { animation: spin 1s linear infinite; }
+.ym-btn.busy, .qchip.busy { pointer-events: none; opacity: .75; }
+body.map-short .brand-pill { opacity: 0; pointer-events: none; transform: translateY(-8px); }
+.brand-pill { transition: opacity .2s, transform .2s; }

@@ -94,29 +94,59 @@ function detectRoute(pickup, dest) {
   return S.routes.find((r) => r.from_place === f?.id && r.to_place === t?.id) || null;
 }
 
-// Joylashuvni aniqlash: Telegram LocationManager, bo'lmasa brauzer GPS
+// Joylashuvni aniqlash: Telegram LocationManager, bo'lmasa brauzer GPS.
+// Muhim: LocationManager.init() ikkinchi marta chaqirilsa callback'ni chaqirmaydi —
+// shuning uchun isInited tekshiriladi va har bir so'rovga vaqt chegarasi qo'yiladi.
+let lastFix = null; // { lat, lng, at }
+const freshFix = (ms) => (lastFix && Date.now() - lastFix.at < ms ? { lat: lastFix.lat, lng: lastFix.lng } : null);
 function locate() {
   return new Promise((resolve, reject) => {
+    let done = false, browserTried = false;
+    const timers = [];
+    const finish = (fn, v) => { if (done) return; done = true; timers.forEach(clearTimeout); fn(v); };
+    const ok = (lat, lng) => { lastFix = { lat, lng, at: Date.now() }; finish(resolve, { lat, lng }); };
+    const fail = (msg, code) => { const old = freshFix(5 * 60e3); if (old) return finish(resolve, old); const e = new Error(msg); e.code = code; finish(reject, e); };
     const viaBrowser = () => {
-      if (!navigator.geolocation) return reject(new Error('Joylashuvni aniqlab bo\'lmadi'));
+      if (done || browserTried) return;
+      browserTried = true;
+      if (!navigator.geolocation) return fail('Joylashuvni aniqlab bo\'lmadi. Xaritani surib belgilang');
       navigator.geolocation.getCurrentPosition(
-        (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude }),
-        () => reject(new Error('Joylashuvga ruxsat berilmadi. Xaritani surib belgilang')),
-        { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
+        (p) => ok(p.coords.latitude, p.coords.longitude),
+        (e) => fail(e && e.code === 1 ? 'Joylashuvga ruxsat berilmadi' : 'Joylashuv aniqlanmadi. Qayta urinib ko\'ring', e && e.code === 1 ? 'denied' : ''),
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
       );
     };
+    timers.push(setTimeout(() => fail('Joylashuv aniqlanmadi. GPS yoqilganini tekshiring'), 20000));
     const LM = TG && TG.LocationManager;
-    if (LM && TG.isVersionAtLeast && TG.isVersionAtLeast('8.0')) {
-      try {
-        LM.init(() => {
-          if (!LM.isLocationAvailable) return viaBrowser();
-          LM.getLocation((d) => (d ? resolve({ lat: d.latitude, lng: d.longitude }) : viaBrowser()));
-        });
-        return;
-      } catch { /* brauzer orqali */ }
+    if (INIT && LM && TG.isVersionAtLeast && TG.isVersionAtLeast('8.0')) {
+      const get = () => {
+        if (done) return;
+        if (!LM.isLocationAvailable) return viaBrowser();
+        try {
+          LM.getLocation((d) => {
+            if (d && d.latitude) return ok(d.latitude, d.longitude);
+            if (LM.isAccessRequested && !LM.isAccessGranted) return fail('Telegram\'ga joylashuv ruxsati berilmagan', 'denied');
+            viaBrowser();
+          });
+        } catch { viaBrowser(); }
+      };
+      try { LM.isInited ? get() : LM.init(get); } catch { viaBrowser(); }
+      timers.push(setTimeout(viaBrowser, 8000)); // Telegram javob bermasa — brauzer GPS
+      return;
     }
     viaBrowser();
   });
+}
+// Ilova ochilganda ruxsat allaqachon berilgan bo'lsa — ko'k nuqtani jim ko'rsatish
+function silentLocate() {
+  const LM = TG && TG.LocationManager;
+  if (!(INIT && LM && TG.isVersionAtLeast && TG.isVersionAtLeast('8.0'))) return;
+  const go = () => { if (LM.isLocationAvailable && LM.isAccessGranted) locate().then(showMe).catch(() => {}); };
+  try { LM.isInited ? go() : LM.init(go); } catch {}
+}
+function showMe(p) {
+  if (!S.map || !p) return;
+  S.mk.me ? S.mk.me.set(p) : (S.mk.me = S.map.marker(p, { html: YM.MK.me(), z: 10 }));
 }
 
 // ====================== Ishga tushirish ======================
@@ -154,6 +184,7 @@ async function init() {
   mountMap(start).then(() => {
     drawStatic(); drawCars?.();
     updatePin();
+    silentLocate();
     if (S.view === 'order') renderOrderMap(true);
     else if (S.view === 'main') drawRoutePreview();
   }).catch((e) => console.error('map', e));
@@ -185,7 +216,7 @@ function fatal(msg) {
 async function mountMap(center) {
   const host = $('#map');
   S.map = await YM.create(host, {
-    center, zoom: 15, controls: ['zoom', '3d', 'locate'],
+    center, zoom: 15, controls: ['3d', 'locate'],
     onLocate: () => useMyLocation()
   });
   const pin = document.createElement('div');
@@ -294,17 +325,31 @@ function drawRoutePreview() {
   }, 250);
 }
 
+let locBusy = false;
 async function useMyLocation() {
+  if (locBusy) return;
+  locBusy = true;
+  const btns = $$('[data-a="locate"], .ym-btn.loc');
+  btns.forEach((b) => b.classList.add('busy'));
   try {
     const p = await locate();
     if (!inRegion(p)) return toast('Siz Qashqadaryo viloyatidan tashqaridasiz', 'err');
     haptic();
     if (pinMode() === 'home') { S.reg.home = p; }
     else if (S.view === 'main') { S.editPickup = true; S.mk.pickup?.remove(); S.mk.pickup = null; S.pickup = p; S.pickupName = labelFor(p); autoRoute(); renderSheet(); }
+    showMe(p);
     S.map?.setView(p, 17);
-    S.mk.me ? S.mk.me.set(p) : (S.mk.me = S.map?.marker(p, { html: YM.MK.me(), z: 10 }));
     updatePin();
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) {
+    toast(e.message, 'err');
+    const LM = TG && TG.LocationManager;
+    if (e.code === 'denied' && LM && LM.openSettings && TG.showConfirm) {
+      TG.showConfirm('Joylashuvingizni aniqlash uchun Telegram sozlamalarida ruxsat bering. Sozlamalarni ochaymi?', (yes) => { if (yes) try { LM.openSettings(); } catch {} });
+    }
+  } finally {
+    locBusy = false;
+    $$('[data-a="locate"], .ym-btn.loc').forEach((b) => b.classList.remove('busy'));
+  }
 }
 
 // ---------- Pastki panelni pastga surish: xaritani to'liq ko'rish ----------
@@ -312,7 +357,9 @@ const PEEK = 96; // yig'ilgan panelning ko'rinib turadigan qismi (px)
 function setSheetH() {
   const el = $('#sheet');
   if (!el) return;
-  document.documentElement.style.setProperty('--sheet-h', (S.collapsed ? PEEK : el.offsetHeight) + 'px');
+  const h = S.collapsed ? PEEK : el.offsetHeight;
+  document.documentElement.style.setProperty('--sheet-h', h + 'px');
+  document.body.classList.toggle('map-short', window.innerHeight - h < 430);
 }
 function collapseSheet(on, quiet) {
   const el = $('#sheet');
