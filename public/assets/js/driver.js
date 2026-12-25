@@ -42,7 +42,7 @@ function start() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden && store(TOKEN)) refresh(); });
 }
 function stopAll() {
-  clearInterval(S.poll);
+  clearInterval(S.poll); clearInterval(S.gpsBeat); S.gpsBeat = null;
   if (S.watchId != null) navigator.geolocation.clearWatch(S.watchId);
   S.watchId = null; S.data = null;
   closeSignal();
@@ -89,26 +89,113 @@ async function refresh() {
 }
 
 // ====================== GPS ======================
+// • Vaqtinchalik xato (signal sust, vaqt tugadi) GPS'ni «o'chiq» qilmaydi — faqat ruxsat berilmasa.
+// • Aniq (GPS) joylashuv kelmasa, taxminiy (tarmoq) joylashuv ham qabul qilinadi.
+// • Mashina joyida tursa ham har daqiqada joylashuv serverga qayta yuboriladi (eskirib qolmasin).
+// • Ilova orqa fondan qaytganda kuzatuv qayta ishga tushadi (iPhone uni to'xtatib qo'yadi).
+function setGps(state) {
+  if (S.gps === state) return;
+  S.gps = state;
+  if (S.tab === 'map') { const chip = $('.dmap-top .gps'); if (chip) chip.outerHTML = gpsChip(); }
+  else render(true);
+}
 function startGps() {
-  if (!navigator.geolocation) { S.gps = 'bad'; return; }
-  S.watchId = navigator.geolocation.watchPosition(onPos, () => { S.gps = 'bad'; render(true); }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+  if (!navigator.geolocation) { S.gpsErr = 'unsupported'; setGps('bad'); return; }
+  if (S.watchId != null) navigator.geolocation.clearWatch(S.watchId);
+  S.watchId = navigator.geolocation.watchPosition(onPos, onGpsErr, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+  // Birinchi joylashuvni tezroq olish: taxminiy joylashuv ham bo'laveradi
+  navigator.geolocation.getCurrentPosition(onPos, () => {}, { enableHighAccuracy: false, maximumAge: 60000, timeout: 15000 });
+  S.gpsBeat ||= setInterval(gpsHeartbeat, 20000);
+}
+function onGpsErr(e) {
+  if (e && e.code === 1) { S.gpsErr = 'denied'; setGps('bad'); return; }
+  // Vaqt tugadi / signal yo'q — oxirgi joylashuv 3 daqiqadan eski bo'lsa ogohlantiramiz, kuzatuv davom etadi
+  S.gpsErr = 'weak';
+  if (!S.me || Date.now() - (S.meAt || 0) > 180000) {
+    navigator.geolocation.getCurrentPosition(onPos, () => setGps('weak'), { enableHighAccuracy: false, maximumAge: 120000, timeout: 15000 });
+  }
+}
+// Foydalanuvchi tugmani bossa — ruxsatni qayta so'rash
+function retryGps() {
+  if (!navigator.geolocation) return toast('Bu brauzer joylashuvni qo\'llab-quvvatlamaydi', 'err');
+  toast('Joylashuv aniqlanmoqda…', 'info');
+  navigator.geolocation.getCurrentPosition((p) => { onPos(p); startGps(); toast('📍 Joylashuv aniqlandi'); }, (e) => {
+    if (e.code === 1) { S.gpsErr = 'denied'; setGps('bad'); gpsHelp(); }
+    else toast('Joylashuv aniqlanmadi. Ochiq joyga chiqib, qayta urinib ko\'ring', 'err');
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+}
+function gpsHelp() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const tg = /Telegram/i.test(navigator.userAgent) || !!window.TelegramWebviewProxy;
+  modal({
+    title: '📍 Joylashuvga ruxsat bering',
+    body: `<p style="margin-top:0">Buyurtma va navbat ishlashi uchun saytga joylashuv ruxsati kerak.</p>
+      ${tg ? '<div class="alert yellow" style="margin-bottom:10px">Sayt Telegram ichida ochilgan. Yuqoridagi «⋯» → «Brauzerda ochish» (Safari / Chrome) ni bosing.</div>' : ''}
+      ${ios ? `<ol style="padding-left:18px;margin:0;line-height:1.6">
+        <li>iPhone <b>Sozlamalar</b> → <b>Maxfiylik</b> → <b>Joylashuv xizmatlari</b> yoqilgan bo'lsin</li>
+        <li>Shu ro'yxatda <b>Safari veb-saytlar</b> → <b>Ilova ishlatilayotganda</b> va <b>Aniq joylashuv</b> yoqilsin</li>
+        <li>Safari'da manzil satri yonidagi <b>aA</b> → <b>Veb-sayt sozlamalari</b> → <b>Joylashuv: Ruxsat berish</b></li></ol>`
+      : `<ol style="padding-left:18px;margin:0;line-height:1.6">
+        <li>Telefonda <b>Joylashuv (GPS)</b> yoqilgan bo'lsin (yuqoridan pastga suring)</li>
+        <li>Chrome'da manzil satri chapidagi <b>🔒 qulf</b> → <b>Ruxsatlar</b> → <b>Joylashuv: Ruxsat berish</b></li>
+        <li>Sahifani yangilang</li></ol>`}`,
+    foot: '<button class="btn primary" data-close>Tushunarli</button>'
+  });
+}
+function sendLocation(pt, force) {
+  const busy = S.data?.driver.status === 'busy' || !!S.data?.queue?.mine;
+  const L = S.lastSent;
+  const moved = L ? YM.km(L, pt) : Infinity;
+  if (!force && L && Date.now() - L.t < (busy ? 8000 : 30000) && moved < (busy ? 0.03 : 0.08)) return null;
+  S.lastSent = { ...pt, t: Date.now() };
+  return api('location', 'POST', pt).then((r) => { if (r?.left_queue) { toast('Bekatdan uzoqlashganingiz uchun navbatdan chiqdingiz', 'err'); refresh(); } return r; }).catch(() => null);
+}
+// Mashina joyida turganda ham joylashuv eskirmasin: har 60 soniyada qayta yuboriladi
+function gpsHeartbeat() {
+  if (!S.me || document.hidden || !store(TOKEN)) return;
+  if (S.data?.driver.status === 'offline' && !S.data?.queue?.mine) return;
+  if (Date.now() - (S.meAt || 0) > 5 * 60000) return; // juda eski joylashuvni yubormaymiz
+  if (!S.lastSent || Date.now() - S.lastSent.t > 60000) sendLocation(S.me, true);
 }
 async function onPos(p) {
   const pt = { lat: p.coords.latitude, lng: p.coords.longitude };
-  const wasOk = S.gps === 'ok';
-  S.gps = 'ok'; S.me = pt;
-  if (!wasOk) render(true);
-  S.trip?.me?.set(pt);
-  S.dlayers.me?.set(pt);
-  // Buyurtmada bo'lsa joylashuv tez-tez yuboriladi (mijoz xaritada kuzatib turadi)
-  const busy = S.data?.driver.status === 'busy';
-  const L = S.lastSent;
-  const moved = L ? YM.km(L, pt) : Infinity;
-  if (!L || Date.now() - L.t > (busy ? 8000 : 30000) || moved > (busy ? 0.03 : 0.08)) {
-    S.lastSent = { ...pt, t: Date.now() };
-    api('location', 'POST', pt).then((r) => { if (r?.left_queue) { toast('Bekatdan uzoqlashganingiz uchun navbatdan chiqdingiz', 'err'); refresh(); } }).catch(() => {});
+  const acc = p.coords.accuracy || 0;
+  // Juda noaniq (3 km dan katta xatolik) joylashuv aniqrog'ini almashtirmaydi
+  if (acc > 3000 && S.me && S.meAcc < acc && Date.now() - (S.meAt || 0) < 120000) return;
+  const prev = S.me;
+  if (Number.isFinite(p.coords.heading) && p.coords.speed > 1) S.heading = p.coords.heading;
+  else if (prev && YM.km(prev, pt) > 0.015) S.heading = carBearing(prev, pt);
+  S.me = pt; S.meAt = Date.now(); S.meAcc = acc; S.gpsErr = '';
+  setGps('ok');
+  moveMe(pt);
+  sendLocation(pt);
+}
+const carBearing = (a, b) => {
+  const r = Math.PI / 180, dl = (b.lng - a.lng) * r;
+  const y = Math.sin(dl) * Math.cos(b.lat * r), x = Math.cos(a.lat * r) * Math.sin(b.lat * r) - Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos(dl);
+  return (Math.atan2(y, x) / r + 360) % 360;
+};
+// Xaritalardagi «men» belgisini yangilash
+function moveMe(pt) {
+  const rot = (mk) => { const el = mk?.el?.querySelector('.mk-car'); if (el && S.heading != null) el.style.setProperty('--rot', S.heading + 'deg'); };
+  // Buyurtma xaritasi
+  const t = S.trip;
+  if (t?.map) {
+    if (t.me) t.me.set(pt); else t.me = t.map.marker(pt, { html: YM.MK.car(), z: 8 });
+    rot(t.me);
+    // GPS keyin aniqlangan yoki 300 m dan ko'p siljigan bo'lsa — marshrut qayta chiziladi
+    if (!t.routeFrom || YM.km(t.routeFrom, pt) > 0.3) drawTripRoute(t, pt);
+  }
+  // Xarita bo'limi
+  if (S.dmap) {
+    if (S.dlayers.me) S.dlayers.me.set(pt); else S.dlayers.me = S.dmap.marker(pt, { html: YM.MK.car(), z: 9 });
+    rot(S.dlayers.me);
+    const go = (z) => { S.autoMove = true; S.dmap.setView(pt, z); setTimeout(() => (S.autoMove = false), 900); };
+    if (S.follow) go(Math.max(S.dmap.zoom || 15, 15));
+    else if (!S.dmapCentered) { S.dmapCentered = true; go(15); }
   }
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && store(TOKEN) && S.data) startGps(); });
 
 // Ekran o'chib qolmasligi (liniyada bo'lganda)
 async function keepAwake() { try { if (!S.wake && navigator.wakeLock) { S.wake = await navigator.wakeLock.request('screen'); S.wake.onrelease = () => (S.wake = null); } } catch {} }
@@ -243,14 +330,17 @@ function render(force) {
   bindHome();
   if (S.tab === 'home' && d.current) mountTripMap(d.current);
 }
-const gpsChip = () => `<span class="gps ${S.gps === 'ok' ? 'ok' : S.gps === 'bad' ? 'bad' : ''}"><i></i>GPS ${S.gps === 'ok' ? 'faol' : S.gps === 'bad' ? 'o\'chiq' : '…'}</span>`;
+const gpsChip = () => `<button type="button" class="gps ${S.gps === 'ok' ? 'ok' : S.gps === 'bad' ? 'bad' : S.gps === 'weak' ? 'weak' : ''}" data-gps><i></i>GPS ${S.gps === 'ok' ? 'faol' + (S.meAcc > 150 ? ' ±' + (S.meAcc > 999 ? (S.meAcc / 1000).toFixed(1) + ' km' : Math.round(S.meAcc) + ' m') : '') : S.gps === 'bad' ? 'o\'chiq' : S.gps === 'weak' ? 'signal sust' : 'aniqlanmoqda…'}</button>`;
+document.addEventListener('click', (e) => { if (e.target.closest('[data-gps]')) { if (S.gps === 'ok') toast(`📍 Joylashuv aniqlangan${S.meAcc ? ` (aniqlik ±${Math.round(S.meAcc)} m)` : ''}`, 'info'); else retryGps(); } });
 
 function alerts(d) {
   const out = [];
   const left = daysLeft(d.driver.subscription_until);
   if (left <= 0) out.push(`<div class="alert red">${icon('wallet')}<div>Abonent to'lovi muddati tugagan. Liniyaga chiqish uchun dispetcherga to'lov qiling${d.support?.support_phone ? `: <a href="tel:+998${esc(d.support.support_phone)}">${fmtPhone(d.support.support_phone)}</a>` : ''}.</div></div>`);
   else if (left <= 2) out.push(`<div class="alert yellow">${icon('clock')}<div>Abonent muddati tugashiga <b>${left} kun</b> qoldi (${fmtDate(d.driver.subscription_until)}).</div></div>`);
-  if (S.gps === 'bad') out.push(`<div class="alert red">${icon('pin')}<div>Joylashuvga ruxsat bering. GPS o'chiq bo'lsa, buyurtmalar sizga yetib kelmaydi.</div></div>`);
+  if (S.gps === 'bad') out.push(`<div class="alert red">${icon('pin')}<div>${S.gpsErr === 'unsupported' ? 'Bu brauzer joylashuvni aniqlay olmaydi. Chrome yoki Safari\'da oching.' : 'Joylashuvga ruxsat berilmagan. GPS o\'chiq bo\'lsa, buyurtmalar sizga yetib kelmaydi va navbatga turolmaysiz.'}
+      <div class="row" style="gap:8px;margin-top:8px"><button class="btn sm primary" data-gpsfix>📍 Joylashuvni yoqish</button><button class="btn sm" data-gpshelp>Qanday yoqiladi?</button></div></div></div>`);
+  else if (S.gps === 'weak') out.push(`<div class="alert yellow">${icon('pin')}<div>GPS signali sust. Ochiq joyga chiqing yoki telefonda «Aniq joylashuv»ni yoqing. <button class="btn sm" data-gpsfix style="margin-top:6px">Qayta aniqlash</button></div></div>`);
   if (!d.driver.route_ids.length) out.push(`<div class="alert yellow">${icon('route')}<div>Qaysi yo'nalishlarda ishlashingizni pastda tanlang.</div></div>`);
   return out.join('');
 }
@@ -410,7 +500,13 @@ function queueView(q) {
 }
 
 function bindHome() {
-  $$('[data-qjoin]').forEach((b) => (b.onclick = () => act(async () => { await api('queue/join', 'POST', { route_id: b.dataset.qjoin }); toast('Navbatga turdingiz'); })));
+  $$('[data-gpsfix]').forEach((b) => (b.onclick = () => retryGps()));
+  $$('[data-gpshelp]').forEach((b) => (b.onclick = () => gpsHelp()));
+  $$('[data-qjoin]').forEach((b) => (b.onclick = () => act(async () => {
+    if (!S.me) { retryGps(); throw new Error('Joylashuv hali aniqlanmadi. GPS yoqilganini tekshiring'); }
+    await sendLocation(S.me, true);
+    await api('queue/join', 'POST', { route_id: b.dataset.qjoin }); toast('Navbatga turdingiz');
+  })));
   $$('[data-qextra]').forEach((b) => (b.onclick = () => act(() => api('queue/extra', 'POST', { delta: Number(b.dataset.qextra) }))));
   $$('[data-qdepart]').forEach((b) => (b.onclick = async () => {
     const q = S.data.queue?.mine;
@@ -504,6 +600,13 @@ async function mountTripMap(o) {
   const el = $('#tripMap');
   if (!el) return;
   if (S.trip && S.trip.id === o.id && S.trip.status === o.status && S.trip.el.isConnected) return;
+  // Sahifa qayta chizilganda xaritani saqlab qolamiz (sakramasin)
+  if (S.trip && S.trip.id === o.id && S.trip.status === o.status && S.trip.map && !S.trip.el.isConnected) {
+    el.replaceWith(S.trip.el);
+    const r = S.trip.eta, eta = $('#tripEta');
+    if (r && eta) eta.innerHTML = `<span>${icon('route')} ${r.km.toFixed(1)} km</span>${r.min ? `<span>${icon('clock')} ~${r.min} daqiqa</span>` : ''}`;
+    return;
+  }
   destroyTripMap();
   const trip = { id: o.id, status: o.status, el };
   S.trip = trip;
@@ -518,16 +621,24 @@ async function mountTripMap(o) {
   if (c.home_lat != null && YM.km({ lat: c.home_lat, lng: c.home_lng }, pickup) > 0.15) m.marker({ lat: c.home_lat, lng: c.home_lng }, { html: YM.MK.home(c.full_name), z: 3 });
   if (o.status !== 'ontrip') m.marker(pickup, { html: YM.MK.pickup(o.pickup_name || c.full_name || 'Mijoz'), anchor: 'bottom', z: 6 });
   if (dest) m.marker(dest, { html: YM.MK.dest(o.dest_name || 'Manzil'), anchor: 'bottom', z: 5 });
-  if (me) trip.me = m.marker(me, { html: YM.MK.car(), z: 8 });
-  const target = o.status === 'ontrip' ? dest : pickup;
+  if (me) trip.me = m.marker(me, { html: YM.MK.car(false, S.heading || 0), z: 8 });
+  trip.target = o.status === 'ontrip' ? dest : pickup;
   m.fit([me, pickup, o.status === 'ontrip' ? dest : null].filter(Boolean), { maxZoom: 16, duration: 0 });
-  if (me && target) {
-    const r = await m.route(me, target);
+  if (me) drawTripRoute(trip, me);
+}
+// Marshrut: haydovchidan mijozga (yoki manzilga)
+async function drawTripRoute(trip, from) {
+  if (!trip.map || !trip.target || trip.routing) return;
+  trip.routing = true; trip.routeFrom = from;
+  try {
+    const r = await trip.map.route(from, trip.target);
     if (S.trip !== trip) return;
-    m.line(r.points, { color: '#2b67e0', width: 5, dash: r.real ? undefined : [8, 8] });
+    trip.line?.remove();
+    trip.line = trip.map.line(r.points, { color: '#2b67e0', width: 5, dash: r.real ? undefined : [8, 8] });
+    trip.eta = r;
     const eta = $('#tripEta');
     if (eta) eta.innerHTML = `<span>${icon('route')} ${r.km.toFixed(1)} km</span>${r.min ? `<span>${icon('clock')} ~${r.min} daqiqa</span>` : ''}`;
-  }
+  } catch {} finally { trip.routing = false; }
 }
 function destroyTripMap() { try { S.trip?.map?.destroy(); } catch {} S.trip = null; }
 
@@ -536,9 +647,14 @@ async function mountDriverMap() {
   const el = $('#dMap');
   const d = S.data;
   const me = S.me || (d.driver.lat != null ? { lat: d.driver.lat, lng: d.driver.lng } : null);
-  const m = await YM.create(el, { center: me || { lat: 38.987, lng: 65.692 }, zoom: 14, controls: ['zoom', '3d', 'locate'], onLocate: (v) => S.me && v.setView(S.me, 16) });
+  const m = await YM.create(el, { center: me || { lat: 38.987, lng: 65.692 }, zoom: me ? 15 : 13, controls: ['zoom', '3d', 'locate'], onLocate: (v) => {
+    if (S.me) { S.follow = true; S.autoMove = true; v.setView(S.me, 16); setTimeout(() => (S.autoMove = false), 900); toast('📍 Xarita sizni kuzatib boradi', 'info'); }
+    else retryGps();
+  } });
   if (!m || $('#dMap') !== el) { m?.destroy(); return; }
-  S.dmap = m;
+  S.dmap = m; S.dmapCentered = !!S.me; S.follow = false;
+  // Xaritani qo'lda sursa — kuzatish to'xtaydi
+  m.on('movestart', () => { if (!S.autoMove) S.follow = false; });
   S.dlayers = { homes: [], points: [], offers: [], me: null, order: [] };
   await loadMapData(true);
   updateDriverMap();
@@ -561,7 +677,10 @@ function updateDriverMap() {
   loadMapData(false);
   const d = S.data;
   const me = S.me || (d.driver.lat != null ? { lat: d.driver.lat, lng: d.driver.lng } : null);
-  if (me) S.dlayers.me ? S.dlayers.me.set(me) : (S.dlayers.me = m.marker(me, { html: YM.MK.car(), z: 9 }));
+  if (me) S.dlayers.me ? S.dlayers.me.set(me) : (S.dlayers.me = m.marker(me, { html: YM.MK.car(false, S.heading || 0), z: 9 }));
+  // Navbat bekatlari: nechta mashina turgani bilan
+  S.dlayers.queue?.forEach((x) => x.remove());
+  S.dlayers.queue = (d.queue?.routes || []).map((r) => m.marker(r.point, { html: `<div class="mk-q">🚏 ${r.cars}</div>`, anchor: 'bottom', z: 6, title: r.point.name, onClick: () => toast(`🚏 ${r.point.name}: navbatda ${r.cars} ta mashina${r.waiting_pax ? `, ${r.waiting_pax} yo'lovchi kutmoqda` : ''}`, 'info') }));
   S.dlayers.offers.forEach((x) => x.remove());
   S.dlayers.offers = d.current ? [] : d.offers.map((o) => m.marker({ lat: o.pickup_lat, lng: o.pickup_lng }, { html: YM.MK.order(num(o.price)), z: 8, onClick: () => openSignal(o) }));
   S.dlayers.order.forEach((x) => x.remove());
