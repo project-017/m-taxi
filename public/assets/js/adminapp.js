@@ -21,7 +21,8 @@ function fatal(msg) {
 }
 
 (async function boot() {
-  try { TG?.ready(); TG?.expand(); TG?.setHeaderColor?.('#f7f4ec'); TG?.setBackgroundColor?.('#f7f4ec'); TG?.disableVerticalSwipes?.(); } catch {}
+  watchTheme();
+  try { TG?.ready(); TG?.expand(); TG?.disableVerticalSwipes?.(); } catch {}
   try {
     if (!store(TOKEN_KEY)) await login();
     const cfg = await getConfig();
@@ -32,10 +33,18 @@ function fatal(msg) {
   }
   const m = /^#order-(\d+)/.exec(location.hash);
   if (m) { S.tab = 'orders'; S.hl = Number(m[1]); S.ordersFilter = ''; }
-  $('#app').innerHTML = `<div class="aa-top"><span class="logo-mark"><span>m</span></span><h1 id="title"></h1><span id="topx"></span></div>
+  $('#app').innerHTML = `<div class="aa-top"><span class="logo-mark"><span>m</span></span><h1 id="title"></h1><span id="topx"></span><button class="theme-btn" id="themeBtn" aria-label="Tungi rejim"></button></div>
     <main class="aa-main" id="main"></main>
     <nav class="aa-tabs">${TABS.map(([id, e, t]) => `<button data-tab="${id}"><span class="em">${e}</span>${t}${id === 'home' ? '<span class="dot hidden" id="sosDot"></span>' : ''}</button>`).join('')}</nav>`;
   $$('[data-tab]').forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; haptic(); render(); }));
+  // Tungi rejim: Avto → Tungi → Kunduzgi
+  const themeIcon = () => { const m = themeMode(); $('#themeBtn').textContent = m === 'auto' ? '🌓' : m === 'dark' ? '🌙' : '☀️'; };
+  themeIcon();
+  $('#themeBtn').onclick = () => {
+    const next = { auto: 'dark', dark: 'light', light: 'auto' }[themeMode()];
+    applyTheme(next); themeIcon(); haptic();
+    toast({ auto: 'Avto: Telegram mavzusiga qarab', dark: '🌙 Tungi rejim', light: '☀️ Kunduzgi rejim' }[next]);
+  };
   render();
   setInterval(checkSos, 20000); checkSos();
 })();

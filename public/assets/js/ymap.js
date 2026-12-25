@@ -6,6 +6,9 @@ const YM = (() => {
   const REGION = { south: 37.9, west: 64.8, north: 39.75, east: 67.65 };
   const TILT = (55 * Math.PI) / 180;
   let loading = null;
+  const views = new Set();
+  const curTheme = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+  window.addEventListener('mt-theme', (e) => { for (const v of views) { if (!v.host.isConnected) { views.delete(v); continue; } v.setTheme(e.detail); } });
 
   const toLL = (p) => [Number(p.lng), Number(p.lat)];
   const fromLL = (c) => ({ lat: c[1], lng: c[0] });
@@ -119,6 +122,7 @@ const YM = (() => {
 
   // ---------------- Xarita ----------------
   class MapView {
+    setTheme(t) { try { this.scheme?.update({ theme: t }); } catch {} }
     constructor(y, map, host, opts) {
       this.y = y; this.map = map; this.host = host; this.opts = opts;
       this.handlers = { click: [], moveend: [], movestart: [], zoom: [] };
@@ -231,6 +235,7 @@ const YM = (() => {
   const ll2 = (p) => [Number(p.lat), Number(p.lng)];
   const from2 = (c) => ({ lat: c[0], lng: c[1] });
   class MapView2 {
+    setTheme(t) { this.host.classList.toggle('ym-dark', t === 'dark'); }
     constructor(ym, map, host, opts) {
       this.ym = ym; this.map = map; this.host = host; this.opts = opts; this.v2 = true; this.tilted = false;
       // Konteyner o'lchami o'zgarsa (masalan, pastki panel yig'ilsa) xarita moslashadi
@@ -343,7 +348,8 @@ const YM = (() => {
         zoomRange: { min: 8, max: 21 },
         ...(opts.margin ? { margin: opts.margin } : {})
       });
-      map.addChild(new y.YMapDefaultSchemeLayer({}));
+      var scheme = new y.YMapDefaultSchemeLayer({ theme: curTheme() });
+      map.addChild(scheme);
       map.addChild(new y.YMapDefaultFeaturesLayer({}));
     } catch (e) {
       note('v3 xarita', e);
@@ -351,6 +357,7 @@ const YM = (() => {
       return create2(host, opts, cfg, r, c);
     }
     const view = new MapView(y, map, host, opts);
+    view.scheme = scheme; views.add(view);
     return addControls(view, host, opts);
   }
 
@@ -367,6 +374,7 @@ const YM = (() => {
       });
     } catch (e) { note('v2.1 xarita', e); placeholder(host, e); return null; }
     const view = new MapView2(ym, map, host, opts);
+    view.setTheme(curTheme()); views.add(view);
     return addControls(view, host, { ...opts, controls: (opts.controls || ['zoom', '3d']).filter((x) => x !== '3d'), tilt: false });
   }
 

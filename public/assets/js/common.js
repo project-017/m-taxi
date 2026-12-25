@@ -146,3 +146,31 @@ async function getConfig() {
 function navLink(lat, lng) {
   return `https://yandex.uz/maps/?rtext=~${lat},${lng}&rtt=auto`;
 }
+
+// ---------------- Tungi rejim ----------------
+// mode: 'auto' (Telegram / telefon mavzusiga qarab) | 'light' | 'dark'. Faqat Mini App'lar chaqiradi.
+const THEME_KEY = 'mt_theme';
+const themeMode = () => store(THEME_KEY) || 'auto';
+function resolveTheme(mode = themeMode()) {
+  if (mode === 'light' || mode === 'dark') return mode;
+  const tg = window.Telegram?.WebApp;
+  if (tg?.initData && tg.colorScheme) return tg.colorScheme;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+function applyTheme(mode) {
+  if (mode !== undefined) store(THEME_KEY, mode === 'auto' ? null : mode);
+  const t = resolveTheme();
+  const changed = document.documentElement.dataset.theme !== t;
+  document.documentElement.dataset.theme = t;
+  const c = t === 'dark' ? '#111317' : '#f7f4ec';
+  const tg = window.Telegram?.WebApp;
+  try { tg?.setHeaderColor?.(c); tg?.setBackgroundColor?.(c); tg?.setBottomBarColor?.(c); } catch {}
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', c);
+  if (changed) window.dispatchEvent(new CustomEvent('mt-theme', { detail: t }));
+  return t;
+}
+function watchTheme() {
+  applyTheme();
+  try { window.Telegram?.WebApp?.onEvent?.('themeChanged', () => themeMode() === 'auto' && applyTheme()); } catch {}
+  window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => themeMode() === 'auto' && applyTheme());
+}

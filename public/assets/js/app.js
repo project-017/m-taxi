@@ -121,12 +121,11 @@ function locate() {
 
 // ====================== Ishga tushirish ======================
 async function init() {
+  watchTheme();
   if (!INIT) return outside();
   try {
     TG.ready(); TG.expand();
     TG.disableVerticalSwipes && TG.disableVerticalSwipes();
-    TG.setHeaderColor && TG.setHeaderColor('#f7f4ec');
-    TG.setBackgroundColor && TG.setBackgroundColor('#f7f4ec');
     TG.BackButton.onClick(() => back());
   } catch {}
   let b;
@@ -646,6 +645,9 @@ function profileView() {
     </div>
     <button class="cta ghost" data-a="history" style="margin-top:10px">${icon('history')} Buyurtmalar tarixi</button>
     <div id="refBox">${refCard()}</div>
+    <div class="sec-h">🌙 Ko'rinish</div>
+    <div class="theme-seg">${[['light', '☀️ Kunduzgi'], ['dark', '🌙 Tungi'], ['auto', '⚙️ Avto']].map(([k, t]) => `<button data-theme="${k}" class="${themeMode() === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div class="muted small" style="margin-top:6px">«Avto» — Telegram mavzusiga qarab o'zi almashadi.</div>
     <div class="sec-h">⭐ Saqlangan manzillar</div>
     ${savedPlaces().length ? `<div class="plist">${savedPlaces().map((p) => `<div class="pitem"><span class="ic">⭐</span><span class="t"><b>${esc(p.name)}</b><small>${esc(labelFor(p))}</small></span><button class="xbtn" data-favdel="${esc(p.id)}">${icon('trash')}</button></div>`).join('')}</div>`
       : '<div class="muted small">Manzilni xaritadan tanlaganda «⭐ Saqlash» tugmasini bosing (masalan: Ish, Bozor, Onamning uyi).</div>'}
@@ -1012,6 +1014,7 @@ function bindSheet() {
   on('[data-a="editInfo"]', () => { S.reg = { full_name: S.client.full_name, phone: S.client.phone, home_note: S.client.home_note }; S.regStep = 1; show('register'); });
   on('[data-a="editHome"]', () => { S.reg = { full_name: S.client.full_name, phone: S.client.phone, home_note: S.client.home_note, home: homePt(), editHome: true }; S.regStep = 2; show('register'); });
   on('[data-a="history"]', () => show('history'));
+  on('[data-theme]', (b) => { applyTheme(b.dataset.theme); haptic(); $$('[data-theme]', el).forEach((x) => x.classList.toggle('on', x === b)); });
 }
 
 async function saveProfile(data) {
