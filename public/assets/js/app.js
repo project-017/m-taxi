@@ -248,7 +248,7 @@ function updatePin() {
   pin.className = 'center-pin ' + (mode === 'dest' ? 'dest' : mode === 'home' ? 'home' : '');
   if (mode === 'home') { pin.querySelector('.head').innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/></svg>`; setPinText('Uyim shu yerda'); }
   else pin.querySelector('.head').innerHTML = '<i></i>';
-  if (mode === 'pickup') setPinText(S.pickupName || 'Shu yerdan', 'Chiqish joyi');
+  if (mode === 'pickup') { setPinText(S.pickupName || 'Shu yerdan', 'Chiqish joyi'); updateEta(); }
   if (mode === 'dest') setPinText(S.destDraftName || 'Shu yerga', 'Manzil');
 }
 function onPinMoved(mode, c) {
@@ -281,21 +281,103 @@ function drawStatic() {
   S.mk.points.forEach((m) => m.remove());
   S.mk.points = S.points.map((p) => S.map.marker(p, {
     html: YM.MK.point(p.kind, p.name), z: 20, title: p.note || p.name,
-    onClick: () => { if (S.view === 'main') chooseDest(p, p.name); }
+    onClick: () => { if (S.view === 'main') pointMenu(p); }
   }));
   S.mk.home?.remove();
   const h = homePt();
   S.mk.home = h ? S.map.marker(h, { html: YM.MK.home('Uyim', true), z: 30 }) : null;
 }
+// Eng yaqin bo'sh mashina necha daqiqada yetib keladi (taxminiy: yo'l ≈ to'g'ri chiziq × 1.3, 30 km/soat)
+function nearestEta(pt) {
+  if (!pt || !S.cars || !S.cars.length) return null;
+  let best = Infinity;
+  for (const c of S.cars) { const d = km(c, pt); if (d < best) best = d; }
+  return Math.max(1, Math.round((best * 1.3 / 30) * 60));
+}
+function etaText(n) { return n == null ? '' : n <= 1 ? '1 daqiqada' : `${n} daqiqada`; }
+function updateEta() {
+  const n = S.view === 'main' ? nearestEta(S.pickup) : null;
+  const pin = $('#pin');
+  if (pin && pinMode() === 'pickup') {
+    const head = pin.querySelector('.head');
+    head.classList.toggle('eta', n != null);
+    head.innerHTML = n != null ? `<b>${n > 99 ? '99+' : n}</b><small>daq</small>` : '<i></i>';
+  }
+  const el = $('#etaTxt');
+  if (el) { el.textContent = n != null ? '🚕 ' + etaText(n) : ''; el.hidden = n == null; }
+}
 function drawCars() {
-  if (!S.map) return;
+  if (!S.map) return updateEta();
   S.mk.cars.forEach((m) => m.remove());
-  S.mk.cars = S.view === 'order' ? [] : S.cars.map((c) => S.map.marker(c, { html: YM.MK.car(), z: 15 }));
+  S.mk.cars = S.view === 'order' ? [] : S.cars.map((c, i) => S.map.marker(c, { html: YM.MK.car(false, (i * 67) % 360), z: 15 }));
+  updateEta();
+}
+function pointMenu(p) {
+  haptic();
+  const m = modal({
+    title: `${esc(POINT_KINDS[p.kind] || 'Joy')}: ${esc(p.name)}`,
+    body: `${p.note ? `<p class="muted" style="margin:0 0 12px">${esc(p.note)}</p>` : ''}
+      <button class="cta" data-pm="to" style="margin-top:0;justify-content:center">🏁 Shu yerga borish</button>
+      <button class="cta dark" data-pm="from" style="justify-content:center">🚩 Shu yerdan chiqish</button>`
+  });
+  $('[data-pm="to"]', m).onclick = () => { m.close(); chooseDest(p, p.name); };
+  $('[data-pm="from"]', m).onclick = () => {
+    m.close();
+    const pt = { lat: Number(p.lat), lng: Number(p.lng) };
+    S.editPickup = true; S.mk.pickup?.remove(); S.mk.pickup = null;
+    S.pickup = pt; S.pickupName = p.name; autoRoute(); renderSheet();
+    S.map?.setView(pt, 17); updatePin(); drawRoutePreview();
+  };
 }
 function clearTrip() {
   ['pickup', 'dest', 'driver', 'search'].forEach((k) => { S.mk[k]?.remove(); S.mk[k] = null; });
   S.line?.remove(); S.line = null; S.routeKey = ''; S.routeInfo = null; S.routeFrom = null;
   if (S.mk.home) S.mk.home.el.style.display = '';
+}
+
+// ---------- Mashinani silliq harakatlantirish ----------
+function bearing(a, b) {
+  const r = Math.PI / 180, dl = (b.lng - a.lng) * r;
+  const y = Math.sin(dl) * Math.cos(b.lat * r);
+  const x = Math.cos(a.lat * r) * Math.sin(b.lat * r) - Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos(dl);
+  return (Math.atan2(y, x) / r + 360) % 360;
+}
+// Ikki nuqta orasidagi yo'l: chizilgan marshrut bo'ylab (iloji bo'lsa), aks holda to'g'ri chiziq
+function pathBetween(a, b) {
+  const pts = S.routeInfo && S.routeInfo.real ? S.routeInfo.points : null;
+  if (!pts || pts.length < 2) return [a, b];
+  const near = (q) => { let bi = -1, bd = Infinity; pts.forEach((p, i) => { const d = km(p, q); if (d < bd) { bd = d; bi = i; } }); return bd < 0.06 ? bi : -1; };
+  const i0 = near(a), i1 = near(b);
+  if (i0 < 0 || i1 < 0) return [a, b];
+  const mid = i0 <= i1 ? pts.slice(i0 + 1, i1 + 1) : pts.slice(i1 + 1, i0 + 1).reverse();
+  return mid.length > 150 ? [a, b] : [a, ...mid, b];
+}
+function rotateCar(mk, deg) {
+  const el = mk.el && mk.el.querySelector('.mk-car');
+  if (el && Number.isFinite(deg)) el.style.setProperty('--rot', deg + 'deg');
+}
+function moveCar(mk, to) {
+  const from = mk.cur || to;
+  mk.cur = to;
+  cancelAnimationFrame(mk.raf);
+  const dist = km(from, to);
+  if (dist < 0.003 || dist > 3) { mk.set(to); return; } // joyida turibdi yoki juda uzoq sakradi
+  const path = pathBetween(from, to);
+  const seg = []; let total = 0;
+  for (let i = 1; i < path.length; i++) { const l = km(path[i - 1], path[i]); seg.push(l); total += l; }
+  const dur = Math.min(3800, Math.max(800, total * 1000 * 60)); // so'rovlar orasidagi vaqtga mos
+  const t0 = performance.now();
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / dur);
+    let need = total * k, i = 0;
+    while (i < seg.length - 1 && need > seg[i]) { need -= seg[i]; i++; }
+    const f = seg[i] ? Math.min(1, need / seg[i]) : 1;
+    const a = path[i], b = path[i + 1];
+    mk.set({ lat: a.lat + (b.lat - a.lat) * f, lng: a.lng + (b.lng - a.lng) * f });
+    if (km(a, b) > 0.002) rotateCar(mk, bearing(a, b));
+    if (k < 1) mk.raf = requestAnimationFrame(step);
+  };
+  mk.raf = requestAnimationFrame(step);
 }
 
 // Marshrut chizig'i (Yandex marshruti, topilmasa to'g'ri chiziq)
@@ -355,6 +437,7 @@ async function useMyLocation() {
 // ---------- Pastki panelni pastga surish: xaritani to'liq ko'rish ----------
 const PEEK = 96; // yig'ilgan panelning ko'rinib turadigan qismi (px)
 function setSheetH() {
+  updateEta();
   const el = $('#sheet');
   if (!el) return;
   const h = S.collapsed ? PEEK : el.offsetHeight;
@@ -528,7 +611,7 @@ function mainView() {
   const who = S.kind === 'other' && S.other.name ? S.other.name : parcel && S.other.name ? S.other.name : '';
   return `${S.scheduled.length ? `<button class="sched-bar" data-a="scheduled">🕐 Oldindan buyurtmalar: <b>${S.scheduled.length} ta</b><span>${esc(whenLabel(S.scheduled[0].scheduled_at))} ›</span></button>` : ''}
     <div class="addr">
-      <button class="addr-row" data-a="pickup"><span class="dot"></span><span class="t"><small>Qayerdan</small><b>${esc(S.pickupName || 'Xaritada belgilang')}</b></span>${S.editPickup ? '' : `<span class="go">${icon('edit')}</span>`}</button>
+      <button class="addr-row" data-a="pickup"><span class="dot"></span><span class="t"><small>Qayerdan <em class="eta-txt" id="etaTxt" hidden></em></small><b>${esc(S.pickupName || 'Xaritada belgilang')}</b></span>${S.editPickup ? '' : `<span class="go">${icon('edit')}</span>`}</button>
       <button class="addr-row" data-a="dest"><span class="sq"></span><span class="t"><small>Qayerga</small><b class="${S.dest ? '' : 'ph'}">${esc(S.dest ? S.destName : 'Qayerga borasiz?')}</b></span>${S.dest ? `<span class="go" data-a="clearDest">${icon('x')}</span>` : `<span class="go">${icon('search')}</span>`}</button>
     </div>
     <div class="quick">
@@ -645,7 +728,7 @@ function renderOrderMap(fit) {
   if (o.status !== 'ontrip') S.mk.pickup ||= S.map.marker(pickup, { html: YM.MK.pickup(o.pickup_name || 'Siz'), anchor: 'bottom', z: 41 });
   else { S.mk.pickup?.remove(); S.mk.pickup = null; }
   if (dest) S.mk.dest ||= S.map.marker(dest, { html: YM.MK.dest(o.dest_name || 'Manzil'), anchor: 'bottom', z: 40 });
-  if (d) S.mk.driver ? S.mk.driver.set(d) : (S.mk.driver = S.map.marker(d, { html: YM.MK.car(), z: 50 }));
+  if (d) S.mk.driver ? moveCar(S.mk.driver, d) : (S.mk.driver = S.map.marker(d, { html: YM.MK.car(), z: 50 }), S.mk.driver.cur = d);
   else { S.mk.driver?.remove(); S.mk.driver = null; }
 
   // Marshrut: haydovchi → mijoz (yo'lda), haydovchi → manzil (safarda)

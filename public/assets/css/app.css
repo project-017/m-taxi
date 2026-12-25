@@ -246,3 +246,9 @@ html[data-theme="dark"] .tariff.on { background: var(--sun-soft); }
 .ym-btn.busy, .qchip.busy { pointer-events: none; opacity: .75; }
 body.map-short .brand-pill { opacity: 0; pointer-events: none; transform: translateY(-8px); }
 .brand-pill { transition: opacity .2s, transform .2s; }
+
+/* Pin ichida eng yaqin mashina necha daqiqada */
+.center-pin .head.eta { width: 46px; height: 46px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
+.center-pin .head.eta b { font-family: var(--display); font-size: 16px; font-weight: 800; color: #15171c; }
+.center-pin .head.eta small { font-size: 9px; font-weight: 700; color: #15171c; margin-top: 1px; }
+.eta-txt { font-style: normal; color: var(--green); font-weight: 700; margin-left: 4px; }

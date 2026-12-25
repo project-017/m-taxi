@@ -248,3 +248,10 @@ html[data-theme="dark"] img, html[data-theme="dark"] video { color-scheme: norma
 /* v2.1 xaritasida tungi rejim (rasmli plitkalarni qorong'ilashtirish) */
 .ym-dark [class*="ground-pane"] { filter: invert(.92) hue-rotate(180deg) brightness(.95) contrast(.9); }
 html[data-theme="dark"] .map-empty { background: repeating-linear-gradient(135deg, #1a1d22 0 12px, #16181d 12px 24px); }
+
+/* Mashina belgisi yo'nalish bo'yicha buriladi */
+.mk-car { transform: rotate(var(--rot, 0deg)); transition: transform .6s ease; }
+/* Bekat nomlari: uzoqdan faqat belgi, yaqinlashganda nomi */
+.mk-point + .mk-label { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.ym-host.zfar .mk-point + .mk-label { display: none; }
+html[data-theme="dark"] .mk-label:not(.strong) { background: rgba(27,30,36,.95); color: var(--ink); }

@@ -113,7 +113,7 @@ const YM = (() => {
   const MK = {
     home: (label, mine) => `<div class="mk-home ${mine ? 'mine' : ''}">${svg(P.home, mine ? 18 : 14)}</div>${label ? `<span class="mk-label">${escH(label)}</span>` : ''}`,
     point: (kind, label) => `<div class="mk-point k-${escH(kind)}">${svg(P[KIND_ICON[kind] || 'star'], 14)}</div>${label ? `<span class="mk-label">${escH(label)}</span>` : ''}`,
-    car: (busy) => `<div class="mk-car ${busy ? 'busy' : ''}"><svg viewBox="0 0 24 40" width="18" height="30"><rect x="2" y="2" width="20" height="36" rx="7" fill="currentColor" stroke="#15171c" stroke-width="2"/><rect x="5" y="9" width="14" height="7" rx="2" fill="#15171c" opacity=".75"/><rect x="5" y="27" width="14" height="5" rx="2" fill="#15171c" opacity=".55"/></svg></div>`,
+    car: (busy, rot = 0) => `<div class="mk-car ${busy ? 'busy' : ''}" style="--rot:${Number(rot) || 0}deg"><svg viewBox="0 0 24 40" width="18" height="30"><rect x="2" y="2" width="20" height="36" rx="7" fill="currentColor" stroke="#15171c" stroke-width="2"/><rect x="5" y="9" width="14" height="7" rx="2" fill="#15171c" opacity=".75"/><rect x="5" y="27" width="14" height="5" rx="2" fill="#15171c" opacity=".55"/></svg></div>`,
     pickup: (label) => `<div class="mk-pin a"><i></i></div>${label ? `<span class="mk-label strong">${escH(label)}</span>` : ''}`,
     dest: (label) => `<div class="mk-pin b"><i></i></div>${label ? `<span class="mk-label strong">${escH(label)}</span>` : ''}`,
     me: () => '<div class="mk-me"><i></i></div>',
