@@ -173,11 +173,18 @@ VIEW.orders = async function () {
 // ====================== Bekatlar: xaritani surib nishonni joyga qo'yish ======================
 VIEW.points = async function () {
   let list = await api('points');
-  $('#main').innerHTML = `<button class="btn primary big-btn" id="addPt">➕ Yangi bekat / manzil qo'shish</button>
+  $('#main').innerHTML = `<div class="pt-btns" id="addPt"><button class="btn primary big-btn" id="hereAdd">📍 Turgan joyimni qo'shish</button><button class="btn big-btn" id="mapAdd">🗺 Xaritadan tanlash</button></div>
     <div class="map-wrap" id="mw"><div class="map" id="pMap"></div><div class="crosshair">📍</div></div>
     <div class="pick-bar"><button class="btn" id="pkNo">Bekor</button><button class="btn primary" id="pkOk">✓ Shu yerga qo'shish</button></div>
     <div class="sec">Ro'yxat <span class="small faint" id="cnt"></span></div><div id="pList"></div>`;
-  const m = await YM.create($('#pMap'), { zoom: 12, center: { lat: 38.95, lng: 65.72 }, controls: ['zoom', 'locate'] });
+  let meMk = null;
+  const locateMe = async () => {
+    toast('Joylashuv aniqlanmoqda…');
+    const p = await geoPosition();
+    if (m) { meMk ? meMk.set(p) : (meMk = m.marker(p, { html: YM.MK.me(), z: 20 })); m.setView(p, 17); }
+    return p;
+  };
+  const m = await YM.create($('#pMap'), { zoom: 12, center: { lat: 38.95, lng: 65.72 }, controls: ['zoom', 'locate'], onLocate: () => locateMe().catch((e) => { haptic('err'); toast(e.message, 'err'); }) });
   let mk = [];
   const nearest = (pt) => S.places.reduce((best, p) => (!best || YM.km(p, pt) < YM.km(best, pt) ? p : best), null);
   const picking = (on) => { $('#mw').classList.toggle('picking', on); $('#addPt').classList.toggle('hidden', on); };
@@ -220,7 +227,15 @@ VIEW.points = async function () {
       S.pickFor = async (c) => { try { Object.assign(p, await api('points/' + p.id, 'PUT', { ...p, ...c })); toast('Joyi yangilandi'); haptic('ok'); draw(); } catch (e) { toast(e.message, 'err'); } };
     });
   }
-  $('#addPt').onclick = () => {
+  $('#hereAdd').onclick = async () => {
+    try {
+      const p = await locateMe(); haptic('ok');
+      // Nishon turgan joyda: kerak bo'lsa xaritani biroz surib aniqlashtirib, «Shu yerga qo'shish»ni bosadi
+      picking(true); S.pickFor = null;
+      toast(p.acc > 60 ? `Aniqlik ±${Math.round(p.acc)} m — kerak bo'lsa xaritani surib, «Shu yerga qo'shish»ni bosing` : 'Siz turgan joy belgilandi. «Shu yerga qo\'shish»ni bosing');
+    } catch (e) { haptic('err'); toast(e.message, 'err'); }
+  };
+  $('#mapAdd').onclick = () => {
     if (!m) return toast('Xarita yuklanmadi', 'err');
     picking(true); S.pickFor = null; haptic();
     toast('Xaritani suring: 📍 nishon kerakli joyda tursin');

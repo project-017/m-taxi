@@ -65,11 +65,23 @@ async function dispatchOrder(order) {
     .sort((a, b) => a.distance_km - b.distance_km);
   let chosen = all.filter((d) => d.distance_km <= (cfg.radius_km || 8));
   if (!chosen.length) chosen = all.slice(0, Math.max(1, cfg.nearest_count));
+  // Liniyada, lekin sayti yopiq (joylashuvi eskirgan, 12 soatdan yangi) haydovchilar ham taklif va bildirishnoma oladi
+  const stale = must(await db().from('drivers').select('id')
+    .eq('status', 'online').eq('blocked', false)
+    .gt('subscription_until', now()).lte('location_at', fresh).gt('location_at', new Date(Date.now() - 12 * 3600e3).toISOString())
+    .contains('route_ids', [order.route_id]));
+  chosen = chosen.concat(stale.map((d) => ({ driver_id: d.id, distance_km: null })));
   if (chosen.length) {
     must(await db().from('order_offers').upsert(
       chosen.map((n) => ({ order_id: order.id, ...n })),
       { onConflict: 'order_id,driver_id', ignoreDuplicates: true }
     ));
+    const { routes } = await refs();
+    const rn = routes.find((r) => r.id === order.route_id)?.name || '';
+    await require('./push').sendToDrivers(chosen.map((c) => c.driver_id), {
+      kind: 'order', tag: 'order-' + order.id, title: '🚕 Yangi buyurtma!',
+      body: `${rn} · ${Number(order.price).toLocaleString('ru-RU').replace(/,/g, ' ')} so'm\n📍 ${order.pickup_name || 'Xaritadagi nuqta'}${order.passengers > 1 ? ` · ${order.passengers} kishi` : ''}`
+    });
   }
   return chosen.length;
 }
@@ -311,6 +323,7 @@ async function cancelOrder(orderId, by) {
     .select('*'));
   if (!o) throw httpError(409, 'Bu buyurtmani bekor qilib bo\'lmaydi');
   if (o.driver_id && !o.queue_id) must(await db().from('drivers').update({ status: 'online' }).eq('id', o.driver_id).eq('status', 'busy'));
+  if (o.driver_id) await require('./push').sendToDrivers([o.driver_id], { kind: 'cancel', tag: 'order-' + o.id, title: '❌ Buyurtma bekor qilindi', body: `#${o.id} · ${o.pickup_name || ''}`.trim() });
   if (o.queue_id || o.status === 'queued') await require('./queue').assign(o.route_id).catch(() => {});
   if (by === 'admin') await notifyClient(o, 'admin_cancelled');
   return o;
@@ -351,7 +364,9 @@ async function postMessage(order, sender, text) {
   if (!ACTIVE.includes(order.status)) throw httpError(409, 'Chat faqat faol buyurtmada ishlaydi');
   const { count } = await db().from('order_messages').select('id', { count: 'exact', head: true }).eq('order_id', order.id);
   if ((count || 0) >= 200) throw httpError(429, 'Xabarlar soni chegarasiga yetildi');
-  return must(await db().from('order_messages').insert({ order_id: order.id, sender, text }).select('id,sender,text,created_at').single());
+  const msg = must(await db().from('order_messages').insert({ order_id: order.id, sender, text }).select('id,sender,text,created_at').single());
+  if (sender === 'client' && order.driver_id) await require('./push').sendToDrivers([order.driver_id], { kind: 'chat', tag: 'chat-' + order.id, title: '💬 Mijozdan xabar', body: text, ttl: 600 });
+  return msg;
 }
 
 module.exports = {

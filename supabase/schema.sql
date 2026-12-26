@@ -291,3 +291,17 @@ update routes set queue_point_id = (select id from points where active and kind 
   where id = 'qarshi_mudin' and queue_point_id is null;
 update routes set queue_point_id = (select id from points where active and kind = 'bekat' and name ilike 'Koson%Mudin%' order by id limit 1)
   where id = 'koson_mudin' and queue_point_id is null;
+
+-- ---------------------------------------------------------------------
+-- 6-versiya: haydovchilarga Web Push bildirishnomalari (sayt yopiq bo'lsa ham)
+-- ---------------------------------------------------------------------
+create table if not exists push_subs (
+  endpoint   text primary key,
+  driver_id  uuid not null references drivers(id) on delete cascade,
+  p256dh     text not null,
+  auth       text not null,
+  ua         text,
+  created_at timestamptz not null default now()
+);
+create index if not exists push_subs_driver_idx on push_subs(driver_id);
+alter table push_subs enable row level security;

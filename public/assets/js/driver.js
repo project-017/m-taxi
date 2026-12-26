@@ -33,8 +33,69 @@ function renderLogin() {
 }
 
 // ====================== Ishga tushirish ======================
+// ====================== Bildirishnomalar (Web Push) ======================
+// Sayt yopiq yoki telefon qulflangan bo'lsa ham yangi buyurtma xabari keladi.
+// iPhone'da faqat sayt «Asosiy ekranga» qo'shilgan va o'sha belgidan ochilgan bo'lsa ishlaydi (iOS 16.4+).
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const STANDALONE = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function pushStatus() {
+  if (!pushSupported()) return IOS && !STANDALONE ? 'ios-install' : 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  if (Notification.permission === 'granted' && S.pushOk) return 'on';
+  return 'off';
+}
+const b64u = (s) => { const p = '='.repeat((4 - (s.length % 4)) % 4); const r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, (c) => c.charCodeAt(0)); };
+async function swReg() {
+  if (!('serviceWorker' in navigator)) return null;
+  S.swReg ||= await navigator.serviceWorker.register('/driver/sw.js', { scope: '/driver/' });
+  return S.swReg;
+}
+// ask=true — foydalanuvchi tugmani bosgan (ruxsat oynasi faqat shunda chiqadi)
+async function enablePush(ask) {
+  if (!pushSupported()) return false;
+  if (Notification.permission !== 'granted') {
+    if (!ask) return false;
+    const r = await Notification.requestPermission();
+    if (r !== 'granted') { render(true); return false; }
+  }
+  const reg = await swReg();
+  await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    const { key } = await api('push/key');
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) });
+  }
+  await api('push/subscribe', 'POST', { subscription: sub.toJSON() });
+  S.pushOk = true;
+  return true;
+}
+function pushAlert() {
+  const st = pushStatus();
+  if (st === 'on' || st === 'unsupported' || store('mtaxi_push_hide') === st) return '';
+  const hide = `<button class="btn sm ghost" data-pushhide="${st}">Keyinroq</button>`;
+  if (st === 'ios-install') return `<div class="alert yellow">🔔<div><b>Buyurtma xabarlari sayt yopiq bo'lganda ham kelishi uchun</b> saytni asosiy ekranga qo'shing: Safari'da pastdagi <b>Ulashish ⬆️</b> → <b>«Asosiy ekranga»</b>. So'ng kabinetni o'sha belgidan oching va bildirishnomalarni yoqing.<div class="row" style="margin-top:8px">${hide}</div></div></div>`;
+  if (st === 'denied') return `<div class="alert red">🔕<div><b>Bildirishnomalar taqiqlangan.</b> Sayt yopiq bo'lsa buyurtma xabari kelmaydi. ${IOS ? 'iPhone <b>Sozlamalar</b> → <b>Bildirishnomalar</b> → <b>m-taxi</b> → «Ruxsat berish»' : 'Chrome\'da manzil satri chapidagi <b>🔒</b> → <b>Ruxsatlar</b> → <b>Bildirishnomalar: Ruxsat berish</b>'}, so'ng sahifani yangilang.<div class="row" style="margin-top:8px">${hide}</div></div></div>`;
+  return `<div class="alert yellow">🔔<div><b>Bildirishnomalarni yoqing</b> — sayt yopiq yoki telefon qulflangan bo'lsa ham yangi buyurtma kelganda ovozli xabar chiqadi.<div class="row" style="gap:8px;margin-top:8px"><button class="btn sm primary" data-pushon>🔔 Yoqish</button>${hide}</div></div></div>`;
+}
+function bindPush() {
+  $$('[data-pushon]').forEach((b) => (b.onclick = async () => {
+    try { if (await enablePush(true)) { toast('🔔 Bildirishnomalar yoqildi'); api('push/test', 'POST').catch(() => {}); } else if (Notification.permission === 'denied') toast('Ruxsat berilmadi', 'err'); }
+    catch (e) { toast('Yoqib bo\'lmadi: ' + e.message, 'err'); }
+    render(true);
+  }));
+  $$('[data-pushhide]').forEach((b) => (b.onclick = () => { store('mtaxi_push_hide', b.dataset.pushhide); render(true); }));
+  $$('[data-pushtest]').forEach((b) => (b.onclick = async () => {
+    try { if (!(await enablePush(true))) return toast('Avval bildirishnomaga ruxsat bering', 'err'); await api('push/test', 'POST'); toast('Sinov xabari yuborildi. Bir necha soniyada chiqadi'); }
+    catch (e) { toast(e.message, 'err'); }
+    render(true);
+  }));
+}
+navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'push-open' && store(TOKEN)) refresh(); });
+
 function start() {
   S.sig = '';
+  swReg().then(() => enablePush(false)).then(() => render(true)).catch(() => {});
   refresh();
   S.poll = setInterval(refresh, 5000);
   S.waitTimer ||= setInterval(tickWait, 1000);
@@ -335,6 +396,7 @@ document.addEventListener('click', (e) => { if (e.target.closest('[data-gps]')) 
 
 function alerts(d) {
   const out = [];
+  const pa = pushAlert(); if (pa) out.push(pa);
   const left = daysLeft(d.driver.subscription_until);
   if (left <= 0) out.push(`<div class="alert red">${icon('wallet')}<div>Abonent to'lovi muddati tugagan. Liniyaga chiqish uchun dispetcherga to'lov qiling${d.support?.support_phone ? `: <a href="tel:+998${esc(d.support.support_phone)}">${fmtPhone(d.support.support_phone)}</a>` : ''}.</div></div>`);
   else if (left <= 2) out.push(`<div class="alert yellow">${icon('clock')}<div>Abonent muddati tugashiga <b>${left} kun</b> qoldi (${fmtDate(d.driver.subscription_until)}).</div></div>`);
@@ -416,7 +478,7 @@ function homeView(d) {
 function tripView(o) {
   const c = o.client || {};
   const [next, label, cls] = NEXT[o.status];
-  const target = o.status === 'ontrip' && o.dest_lat ? { lat: o.dest_lat, lng: o.dest_lng, name: 'Manzilga' } : o.status === 'ontrip' ? null : { lat: o.pickup_lat, lng: o.pickup_lng, name: 'Mijozga' };
+  const target = tripTarget(o);
   const title = { accepted: 'Mijozga yo\'l oling', arrived: 'Mijozni kuting', ontrip: 'Safar davom etmoqda' }[o.status];
   const homeNote = c.home_note && c.home_lat != null && YM.km({ lat: c.home_lat, lng: c.home_lng }, { lat: o.pickup_lat, lng: o.pickup_lng }) < 0.15 ? c.home_note : '';
   return `<div class="trip">
@@ -442,7 +504,8 @@ function tripView(o) {
         <div><span>Masofa</span><b>${Number(o.distance_km) ? o.distance_km + ' km' : '—'}</b></div>
         <div><span>Qabul qilingan</span><b>${fmtTime(o.accepted_at)}</b></div>
       </div>
-      ${target ? `<a class="btn block" target="_blank" rel="noopener" href="${navLink(target.lat, target.lng)}">${icon('nav')} ${target.name} yo'l (Yandex Navigator)</a>` : ''}
+      ${o.status === 'ontrip' && (!target || target.approx) ? `<div class="alert yellow" id="destHint">📍<div class="small">Mijoz aniq manzilni belgilamagan${target ? ` — marshrut ${esc(target.label)}gacha chizildi` : ''}. <b>Xaritani bosib</b> mijoz boradigan joyni belgilang — marshrut shu yergacha chiziladi.</div></div>` : ''}
+      <a class="btn block ${target ? '' : 'hidden'}" id="navBtn" target="_blank" rel="noopener" href="${target ? navLink(target.lat, target.lng) : '#'}">${icon('nav')} <span>${target ? esc(target.name) : 'Manzilga'}</span> yo'l (Yandex Navigator)</a>
       <button class="btn ${cls} lg block" data-next="${next}" data-id="${o.id}">${label}</button>
       ${o.status !== 'ontrip' ? `<button class="btn ghost sm" data-cancel="${o.id}" style="align-self:center;color:var(--red)">Buyurtmadan voz kechish</button>` : ''}
     </div></div>`;
@@ -546,6 +609,7 @@ function bindHome() {
     if (!(await confirmBox('Buyurtmadan voz kechasizmi? Mijozga boshqa haydovchi qidiriladi.', { ok: 'Voz kechish', danger: true }))) return;
     act(() => api(`orders/${b.dataset.cancel}/cancel`, 'POST'));
   }));
+  bindPush();
   const lo = $('#logout');
   if (lo) lo.onclick = async () => {
     if (S.data.driver.status === 'busy') return toast('Avval buyurtmani yakunlang', 'err');
@@ -596,6 +660,18 @@ function refreshChat() {
 }
 
 // ====================== Joriy buyurtma xaritasi (marshrut bilan) ======================
+// Marshrut nishoni: mijozga yoki manzilga. Manzil belgilanmagan bo'lsa — haydovchi xaritada belgilagan joy,
+// u ham bo'lmasa shaharlararo yo'nalishning borish joyi (masalan, Qarshi markazi)
+function tripTarget(o) {
+  if (o.status !== 'ontrip') return { lat: o.pickup_lat, lng: o.pickup_lng, name: 'Mijozga', label: o.pickup_name || 'Mijoz' };
+  if (o.dest_lat != null) return { lat: o.dest_lat, lng: o.dest_lng, name: 'Manzilga', label: o.dest_name || 'Manzil' };
+  const md = S.manualDest?.[o.id];
+  if (md) return { ...md, name: 'Manzilga', label: 'Belgilangan manzil', manual: true };
+  const r = S.data?.routes.find((x) => x.id === o.route_id);
+  const pl = r && r.from_place !== r.to_place && (S.data.places || []).find((x) => x.id === r.to_place);
+  if (pl) return { lat: pl.lat, lng: pl.lng, name: pl.name + 'ga', label: pl.name + ' markazi', approx: true };
+  return null;
+}
 async function mountTripMap(o) {
   const el = $('#tripMap');
   if (!el) return;
@@ -612,33 +688,57 @@ async function mountTripMap(o) {
   S.trip = trip;
   const drv = S.data.driver;
   const pickup = { lat: o.pickup_lat, lng: o.pickup_lng };
-  const dest = o.dest_lat != null ? { lat: o.dest_lat, lng: o.dest_lng } : null;
+  const tg = tripTarget(o);
+  const dest = o.status === 'ontrip' ? tg : (o.dest_lat != null ? { lat: o.dest_lat, lng: o.dest_lng, label: o.dest_name || 'Manzil' } : null);
   const me = S.me || (drv.lat != null ? { lat: drv.lat, lng: drv.lng } : null);
-  const m = await YM.create(el, { center: pickup, zoom: 15, controls: ['zoom', '3d'] });
+  const m = await YM.create(el, { center: o.status === 'ontrip' && me ? me : pickup, zoom: 15, controls: ['zoom', '3d', 'locate'], onLocate: (v) => {
+    const p = S.me || me; if (!p) return retryGps();
+    v.fit([p, trip.target].filter(Boolean), { maxZoom: 17 });
+  } });
   if (!m || S.trip !== trip) { m?.destroy(); return; }
   trip.map = m;
   const c = o.client || {};
   if (c.home_lat != null && YM.km({ lat: c.home_lat, lng: c.home_lng }, pickup) > 0.15) m.marker({ lat: c.home_lat, lng: c.home_lng }, { html: YM.MK.home(c.full_name), z: 3 });
   if (o.status !== 'ontrip') m.marker(pickup, { html: YM.MK.pickup(o.pickup_name || c.full_name || 'Mijoz'), anchor: 'bottom', z: 6 });
-  if (dest) m.marker(dest, { html: YM.MK.dest(o.dest_name || 'Manzil'), anchor: 'bottom', z: 5 });
+  if (dest) trip.destMk = m.marker(dest, { html: YM.MK.dest(dest.label), anchor: 'bottom', z: 5 });
   if (me) trip.me = m.marker(me, { html: YM.MK.car(false, S.heading || 0), z: 8 });
-  trip.target = o.status === 'ontrip' ? dest : pickup;
-  m.fit([me, pickup, o.status === 'ontrip' ? dest : null].filter(Boolean), { maxZoom: 16, duration: 0 });
+  trip.target = o.status === 'ontrip' ? tg : pickup;
+  m.fit([me, o.status === 'ontrip' ? null : pickup, trip.target].filter(Boolean), { maxZoom: 16, duration: 0 });
   if (me) drawTripRoute(trip, me);
+  else if (!S.me) toast('GPS hali aniqlanmadi — joylashuvingiz topilgach marshrut chiziladi', 'info');
+  // Safar paytida mijoz manzili belgilanmagan bo'lsa — haydovchi xaritani bosib belgilaydi
+  if (o.status === 'ontrip' && o.dest_lat == null) {
+    m.on('click', (pt) => {
+      (S.manualDest ||= {})[o.id] = pt;
+      trip.target = pt;
+      trip.destMk ? (trip.destMk.set(pt), trip.destMk.html(YM.MK.dest('Belgilangan manzil'))) : (trip.destMk = m.marker(pt, { html: YM.MK.dest('Belgilangan manzil'), anchor: 'bottom', z: 5 }));
+      const nb = $('#navBtn'); if (nb) { nb.href = navLink(pt.lat, pt.lng); nb.classList.remove('hidden'); nb.querySelector('span').textContent = 'Manzilga'; }
+      $('#destHint')?.remove();
+      const from = S.me || me;
+      if (from) drawTripRoute(trip, from, true);
+      toast('📍 Manzil belgilandi, marshrut chizilmoqda');
+    });
+  }
 }
 // Marshrut: haydovchidan mijozga (yoki manzilga)
-async function drawTripRoute(trip, from) {
-  if (!trip.map || !trip.target || trip.routing) return;
+async function drawTripRoute(trip, from, force) {
+  if (!trip.map || !trip.target) return;
+  if (trip.routing) { if (force) trip.again = from; return; }
   trip.routing = true; trip.routeFrom = from;
   try {
     const r = await trip.map.route(from, trip.target);
     if (S.trip !== trip) return;
     trip.line?.remove();
     trip.line = trip.map.line(r.points, { color: '#2b67e0', width: 5, dash: r.real ? undefined : [8, 8] });
+    const first = !trip.eta;
     trip.eta = r;
+    if (first || force) trip.map.fit([from, trip.target, ...r.points.filter((_, i) => i % 10 === 0)], { maxZoom: 16 });
     const eta = $('#tripEta');
     if (eta) eta.innerHTML = `<span>${icon('route')} ${r.km.toFixed(1)} km</span>${r.min ? `<span>${icon('clock')} ~${r.min} daqiqa</span>` : ''}`;
-  } catch {} finally { trip.routing = false; }
+  } catch {} finally {
+    trip.routing = false;
+    if (trip.again && S.trip === trip) { const f = trip.again; trip.again = null; drawTripRoute(trip, f, true); }
+  }
 }
 function destroyTripMap() { try { S.trip?.map?.destroy(); } catch {} S.trip = null; }
 
@@ -727,6 +827,9 @@ function profileView(d) {
       <div class="list-item"><b>Dispetcher</b><div class="row">
         ${d.support.support_phone ? `<a class="btn sm" href="tel:+998${esc(d.support.support_phone)}">${icon('phone')} Qo'ng'iroq</a>` : ''}
         ${d.support.support_username ? `<a class="btn sm" target="_blank" rel="noopener" href="https://t.me/${esc(d.support.support_username)}">${icon('send')} Telegram</a>` : ''}</div></div></div>` : ''}
+    <div class="list-card"><div class="list-item"><div><b>🔔 Bildirishnomalar</b><div class="small faint">${{ on: 'Yoqilgan — sayt yopiq bo\'lsa ham buyurtma xabari keladi', off: 'O\'chiq', denied: 'Telefon sozlamalarida taqiqlangan', 'ios-install': 'Avval saytni asosiy ekranga qo\'shing', unsupported: 'Bu brauzer qo\'llab-quvvatlamaydi' }[pushStatus()]}</div></div>
+      ${pushStatus() === 'on' ? '<button class="btn sm" data-pushtest>Sinash</button>' : pushStatus() === 'off' ? '<button class="btn sm primary" data-pushon>Yoqish</button>' : ''}</div></div>
+    ${pushStatus() === 'denied' || pushStatus() === 'ios-install' ? pushAlert() : ''}
     <div class="alert yellow">${icon('phone')}<div class="small">Maslahat: brauzer menyusidan <b>«Bosh ekranga qo'shish»</b>ni tanlang — kabinet ilova kabi ochiladi.</div></div>
     <button class="btn danger lg block" id="logout">${icon('logout')} Chiqish</button>`;
 }

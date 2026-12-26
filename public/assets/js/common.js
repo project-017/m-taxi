@@ -174,3 +174,47 @@ function watchTheme() {
   try { window.Telegram?.WebApp?.onEvent?.('themeChanged', () => themeMode() === 'auto' && applyTheme()); } catch {}
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => themeMode() === 'auto' && applyTheme());
 }
+
+// Joriy joylashuv: Telegram Mini App ichida — Telegram LocationManager, aks holda brauzer GPS.
+// Natija: { lat, lng, acc } (acc — aniqlik, metr)
+function geoPosition() {
+  return new Promise((resolve, reject) => {
+    let done = false, browserTried = false;
+    const timers = [];
+    const finish = (fn, v) => { if (done) return; done = true; timers.forEach(clearTimeout); fn(v); };
+    const fail = (msg) => finish(reject, new Error(msg));
+    const viaBrowser = () => {
+      if (done || browserTried) return;
+      browserTried = true;
+      if (!navigator.geolocation) return fail('Bu brauzer joylashuvni aniqlay olmaydi');
+      navigator.geolocation.getCurrentPosition(
+        (p) => finish(resolve, { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
+        (e) => fail(e && e.code === 1 ? 'Joylashuvga ruxsat berilmagan. Brauzer/telefon sozlamalarida ruxsat bering' : 'Joylashuv aniqlanmadi. GPS yoqilganini tekshiring'),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      );
+    };
+    timers.push(setTimeout(() => fail('Joylashuv aniqlanmadi. GPS yoqilganini tekshiring'), 25000));
+    const TGW = window.Telegram && window.Telegram.WebApp;
+    const LM = TGW && TGW.initData && TGW.LocationManager;
+    if (LM && TGW.isVersionAtLeast && TGW.isVersionAtLeast('8.0')) {
+      const get = () => {
+        if (done) return;
+        if (!LM.isLocationAvailable) return viaBrowser();
+        try {
+          LM.getLocation((d) => {
+            if (d && d.latitude) return finish(resolve, { lat: d.latitude, lng: d.longitude, acc: d.horizontal_accuracy || null });
+            if (LM.isAccessRequested && !LM.isAccessGranted) {
+              try { LM.openSettings(); } catch {}
+              return fail('Telegram\'ga joylashuv ruxsati berilmagan');
+            }
+            viaBrowser();
+          });
+        } catch { viaBrowser(); }
+      };
+      try { LM.isInited ? get() : LM.init(get); } catch { viaBrowser(); }
+      timers.push(setTimeout(viaBrowser, 8000));
+      return;
+    }
+    viaBrowser();
+  });
+}

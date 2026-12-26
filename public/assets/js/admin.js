@@ -204,12 +204,20 @@ VIEWS.points = async function () {
   let adding = false;
   const placeName = (id) => S.places.find((p) => p.id === id)?.name || '—';
   page().innerHTML = head('Bekatlar va manzillar', 'Xaritada istalgan joyni belgilang: bekat, bozor, shifoxona va h.k. Ular barcha haydovchilar va mijozlar xaritasida ko\'rinadi, mijozlar ularni manzil sifatida tanlaydi.',
-    `<button class="btn primary" id="addBtn">${icon('plus')} Xaritadan qo'shish</button>`) + `
+    `<button class="btn" id="hereBtn">📍 Turgan joyimni qo'shish</button><button class="btn primary" id="addBtn">${icon('plus')} Xaritadan qo'shish</button>`) + `
   <div class="points-grid">
     <div class="card" style="padding:8px;position:relative"><div class="map map-page" id="pMap"></div><div class="add-hint hidden" id="addHint">${icon('pin')} Xaritada kerakli joyni bosing <button class="btn sm" id="addCancel">Bekor qilish</button></div></div>
     <div class="card"><div class="card-head"><h3>Ro'yxat</h3><span class="small faint" id="pCount"></span></div><div id="pList"></div></div>
   </div>`;
-  const m = await YM.create($('#pMap'), { zoom: 11, center: { lat: 38.95, lng: 65.72 }, controls: ['zoom', '3d'] });
+  let meMk = null;
+  const locateMe = async () => {
+    toast('Joylashuv aniqlanmoqda…', 'info');
+    const p = await geoPosition();
+    if (m) { meMk ? meMk.set(p) : (meMk = m.marker(p, { html: YM.MK.me(), z: 20, title: 'Siz shu yerdasiz' })); m.setView(p, 17); }
+    if (p.acc > 100) toast(`Aniqlik past: ±${Math.round(p.acc)} m. Belgini surib aniqlashtiring`, 'err');
+    return p;
+  };
+  const m = await YM.create($('#pMap'), { zoom: 11, center: { lat: 38.95, lng: 65.72 }, controls: ['zoom', '3d', 'locate'], onLocate: () => locateMe().catch((e) => toast(e.message, 'err')) });
   if (m) S.map = m;
   let mk = [];
   const draw = () => {
@@ -268,6 +276,9 @@ VIEWS.points = async function () {
   }
   const setAdding = (on) => { adding = on; $('#addHint').classList.toggle('hidden', !on); $('#pMap').classList.toggle('picking', on); };
   $('#addBtn').onclick = () => { if (!m) return toast('Xarita yuklanmagan', 'err'); setAdding(true); };
+  $('#hereBtn').onclick = async () => {
+    try { const p = await locateMe(); setAdding(false); edit(null, { lat: p.lat, lng: p.lng }); } catch (e) { toast(e.message, 'err'); }
+  };
   $('#addCancel').onclick = () => setAdding(false);
   m?.on('click', (pt) => { if (!adding) return; setAdding(false); edit(null, pt); });
   draw();

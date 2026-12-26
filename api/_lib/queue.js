@@ -66,6 +66,7 @@ async function assign(routeId) {
     car.free -= o.passengers; car.booked += o.passengers; n++;
     const r = await queueRoute(routeId);
     await notifyClient({ ...x, _point: r?.point }, 'queue_assigned', car.driver).catch(() => {});
+    await require('./push').sendToDrivers([car.driver_id], { kind: 'queue', tag: 'queue-' + x.id, title: '🚏 Yangi yo\'lovchi joy band qildi', body: `${x.passengers} kishi · bekatda kutadi` });
   }
   return n;
 }

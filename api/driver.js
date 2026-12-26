@@ -105,14 +105,28 @@ module.exports = handler(async (req) => {
   if (a === 'poll' && m === 'GET') {
     await expireStale();
     const queue = await Q.driverQueue(d);
-    const [current, offers, today, { routes }, general, taken, waiting] = await Promise.all([
+    const [current, offers, today, { routes, places }, general, taken, waiting] = await Promise.all([
       currentOrder(d.id), offersFor(d, !!queue.mine), todayStats(d.id), refs(), getSetting('general'), takenByOthers(d), getSetting('waiting')
     ]);
     if (current) {
       current.client = current.clients; delete current.clients;
       current.messages = await orderMessages(current.id);
     }
-    return { driver: d, current, offers, taken, today, queue, routes: routes.filter((r) => r.active), support: general, waiting, serverTime: now() };
+    return { driver: d, current, offers, taken, today, queue, routes: routes.filter((r) => r.active), places, support: general, waiting, serverTime: now() };
+  }
+
+  // Web Push bildirishnomalari
+  if (a === 'push') {
+    const P = require('./_lib/push');
+    const sub = b;
+    if (sub === 'key' && m === 'GET') return { key: await P.publicKey() };
+    if (sub === 'subscribe' && m === 'POST') return P.subscribe(d.id, body(req).subscription, req.headers['user-agent']);
+    if (sub === 'unsubscribe' && m === 'POST') return P.unsubscribe(d.id, body(req).endpoint);
+    if (sub === 'test' && m === 'POST') {
+      const n = await P.sendToDrivers([d.id], { kind: 'test', tag: 'test', title: '🔔 Bildirishnoma ishlayapti', body: 'Yangi buyurtma kelganda shunday xabar chiqadi' });
+      if (!n) throw httpError(400, 'Bildirishnoma yuborilmadi. Ruxsatni qayta yoqib ko\'ring');
+      return { sent: n };
+    }
   }
 
   if (a === 'status' && m === 'POST') {
