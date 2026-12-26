@@ -78,7 +78,7 @@ async function dispatchOrder(order) {
     ));
     const { routes } = await refs();
     const rn = routes.find((r) => r.id === order.route_id)?.name || '';
-    await require('./push').sendToDrivers(chosen.map((c) => c.driver_id), {
+    await pushDrivers(chosen.map((c) => c.driver_id), {
       kind: 'order', tag: 'order-' + order.id, title: '🚕 Yangi buyurtma!',
       body: `${rn} · ${Number(order.price).toLocaleString('ru-RU').replace(/,/g, ' ')} so'm\n📍 ${order.pickup_name || 'Xaritadagi nuqta'}${order.passengers > 1 ? ` · ${order.passengers} kishi` : ''}`
     });
@@ -315,6 +315,11 @@ async function notifyClient(order, event, driver) {
   }
 }
 
+// Haydovchilarga Web Push (xato bo'lsa ham asosiy jarayon to'xtamaydi)
+async function pushDrivers(ids, payload) {
+  try { return await require('./push').sendToDrivers(ids, payload); } catch (e) { console.warn('push', e.message); return 0; }
+}
+
 // Buyurtmani bekor qilish (mijoz yoki admin tomonidan)
 async function cancelOrder(orderId, by) {
   const [o] = must(await db().from('orders')
@@ -323,7 +328,7 @@ async function cancelOrder(orderId, by) {
     .select('*'));
   if (!o) throw httpError(409, 'Bu buyurtmani bekor qilib bo\'lmaydi');
   if (o.driver_id && !o.queue_id) must(await db().from('drivers').update({ status: 'online' }).eq('id', o.driver_id).eq('status', 'busy'));
-  if (o.driver_id) await require('./push').sendToDrivers([o.driver_id], { kind: 'cancel', tag: 'order-' + o.id, title: '❌ Buyurtma bekor qilindi', body: `#${o.id} · ${o.pickup_name || ''}`.trim() });
+  if (o.driver_id) await pushDrivers([o.driver_id], { kind: 'cancel', tag: 'order-' + o.id, title: '❌ Buyurtma bekor qilindi', body: `#${o.id} · ${o.pickup_name || ''}`.trim() });
   if (o.queue_id || o.status === 'queued') await require('./queue').assign(o.route_id).catch(() => {});
   if (by === 'admin') await notifyClient(o, 'admin_cancelled');
   return o;
@@ -365,7 +370,7 @@ async function postMessage(order, sender, text) {
   const { count } = await db().from('order_messages').select('id', { count: 'exact', head: true }).eq('order_id', order.id);
   if ((count || 0) >= 200) throw httpError(429, 'Xabarlar soni chegarasiga yetildi');
   const msg = must(await db().from('order_messages').insert({ order_id: order.id, sender, text }).select('id,sender,text,created_at').single());
-  if (sender === 'client' && order.driver_id) await require('./push').sendToDrivers([order.driver_id], { kind: 'chat', tag: 'chat-' + order.id, title: '💬 Mijozdan xabar', body: text, ttl: 600 });
+  if (sender === 'client' && order.driver_id) await pushDrivers([order.driver_id], { kind: 'chat', tag: 'chat-' + order.id, title: '💬 Mijozdan xabar', body: text, ttl: 600 });
   return msg;
 }
 

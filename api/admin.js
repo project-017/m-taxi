@@ -385,6 +385,13 @@ module.exports = handler(async (req) => {
 
   // ---------------- Masofa narxlari (yo'nalishlar va nuqtalar) ----------------
   // Qaytish bekatlari navbati
+  // Bildirishnomalar holati: nechta haydovchi yoqqan
+  if (a === 'push' && m === 'GET') {
+    await require('./_lib/push').publicKey();
+    const subs = must(await db().from('push_subs').select('driver_id'));
+    return { ready: true, drivers: new Set(subs.map((x) => x.driver_id)).size, devices: subs.length };
+  }
+
   if (a === 'queues') {
     const Q = require('./_lib/queue');
     if (m === 'GET') return Q.adminQueues();
