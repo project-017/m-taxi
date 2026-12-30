@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>m-taxi · Xaritalarni solishtirish</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/css/base.css">
+<style>
+  body { background: var(--bg); margin: 0; font-family: Manrope, system-ui, sans-serif; color: var(--ink); }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 22px; margin: 4px 0 4px; }
+  .lead { color: var(--ink-2); margin: 0 0 14px; font-size: 14px; line-height: 1.5; }
+  .pick { background: #fff; border-radius: 18px; padding: 14px; box-shadow: 0 2px 10px rgba(0,0,0,.06); display: grid; gap: 10px; }
+  .pick-row { display: grid; grid-template-columns: 28px 1fr auto; gap: 8px; align-items: center; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; justify-self: center; }
+  .dot.a { background: #ffc629; box-shadow: 0 0 0 4px #fff1c2; } .dot.b { background: #15171c; border-radius: 3px; }
+  select, .btn { font: inherit; font-size: 14px; border-radius: 12px; border: 1.5px solid var(--line); padding: 10px 12px; background: #fff; color: var(--ink); }
+  select { width: 100%; min-width: 0; }
+  .btn { cursor: pointer; font-weight: 700; white-space: nowrap; }
+  .btn.on { background: #15171c; color: #fff; border-color: #15171c; }
+  .btn.primary { background: #ffc629; border-color: #ffc629; }
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .hint { font-size: 13px; color: var(--ink-2); }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 14px; }
+  @media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: #fff; border-radius: 18px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,.06); display: flex; flex-direction: column; }
+  .card-h { padding: 12px 14px; display: flex; align-items: center; gap: 10px; }
+  .card-h b { font-size: 16px; } .card-h .tag { font-size: 11px; font-weight: 800; padding: 3px 8px; border-radius: 8px; background: var(--line-2); color: var(--ink-2); }
+  .card-h .grow { flex: 1; }
+  .frame { height: 440px; position: relative; background: #eee; }
+  .frame iframe, .frame .mapbox { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .card-f { padding: 10px 14px 14px; font-size: 13px; color: var(--ink-2); display: grid; gap: 8px; }
+  .card-f a { color: #2b67e0; font-weight: 700; text-decoration: none; }
+  .stat { display: flex; gap: 14px; font-size: 15px; font-weight: 800; color: var(--ink); }
+  .turns { max-height: 150px; overflow: auto; margin: 0; padding-left: 18px; line-height: 1.6; }
+  .empty { display: grid; place-items: center; height: 100%; text-align: center; padding: 20px; color: var(--ink-2); font-size: 14px; }
+  .picking .mapbox { cursor: crosshair; outline: 3px solid #ffc629; outline-offset: -3px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🗺 Xaritalarni solishtirish</h1>
+  <p class="lead">Ikki nuqtani tanlang. Bitta yo'nalish uchun uchta marshrut yonma-yon chiqadi: <b>hozirgi</b> (m-taxi'da ishlayotgan, OpenStreetMap), <b>Google Maps</b> va <b>Yandex</b>. Qaysi biri yo'lni to'g'ri va qisqa ko'rsatayotganini solishtiring. Bu faqat sinov sahifasi — ilovalarga ta'sir qilmaydi.</p>
+  <div class="pick">
+    <div class="pick-row"><i class="dot a"></i><select id="selA"></select><button class="btn" data-map="a">📍 Xaritadan</button></div>
+    <div class="pick-row"><i class="dot b"></i><select id="selB"></select><button class="btn" data-map="b">📍 Xaritadan</button></div>
+    <div class="acts"><button class="btn" id="swap">⇅ Almashtirish</button><button class="btn primary" id="go">Solishtirish</button></div>
+    <div class="hint" id="hint">«Xaritadan» tugmasini bossangiz, pastdagi birinchi xaritada istalgan joyni bosib tanlaysiz.</div>
+  </div>
+  <div class="grid">
+    <div class="card" id="cOsm">
+      <div class="card-h"><b>Hozirgi</b><span class="tag">OpenStreetMap</span><span class="grow"></span></div>
+      <div class="frame"><div class="mapbox" id="map"></div></div>
+      <div class="card-f"><div class="stat" id="osmStat">—</div><ol class="turns" id="osmTurns"></ol></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><b>Google Maps</b><span class="tag">kalitsiz ko'rinish</span><span class="grow"></span></div>
+      <div class="frame" id="gFrame"><div class="empty">Nuqtalarni tanlab «Solishtirish»ni bosing</div></div>
+      <div class="card-f"><span>Masofa va vaqt xaritaning chap tomonida yoziladi.</span><a id="gLink" target="_blank" rel="noopener" href="#">Google Maps'da ochish ↗</a></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><b>Yandex</b><span class="tag">kalitsiz ko'rinish</span><span class="grow"></span></div>
+      <div class="frame" id="yFrame"><div class="empty">Nuqtalarni tanlab «Solishtirish»ni bosing</div></div>
+      <div class="card-f"><span>Masofa va vaqt xarita ustida yoziladi.</span><a id="yLink" target="_blank" rel="noopener" href="#">Yandex Xaritalarda ochish ↗</a></div>
+    </div>
+  </div>
+</div>
+<script src="/assets/js/common.js"></script>
+<script src="/assets/js/ymap.js"></script>
+<script>
+// Tez tanlash uchun nuqtalar (bekatlar va mashhur joylar)
+const PRESETS = [
+  ['Mudin markazi', 38.9877, 65.6920],
+  ['Koson-Mudin bekati', 39.02927, 65.57660],
+  ['Qarshi-Mudin bekati', 38.90005, 65.80204],
+  ['Esaboy darvoza', 39.00126, 65.67808],
+  ['Universal Market (Esaboy)', 38.99916, 65.67929],
+  ['Sport maktab', 38.99808, 65.68129],
+  ['83-maktab', 39.00044, 65.67896],
+  ['Shanba bozor', 38.99035, 65.65810],
+  ['Pavarot', 38.99021, 65.65628],
+  ['Pudina kollej', 38.98363, 65.66151],
+  ['33-sonli maktab', 39.02181, 65.61960],
+  ['57-maktab', 38.97293, 65.71196]
+];
+const P = { a: null, b: null };
+let map = null, mk = {}, line = null, picking = null;
+const el = (id) => document.getElementById(id);
+const f5 = (p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+const MOD = { left: 'chapga', right: "o'ngga", 'slight left': 'biroz chapga', 'slight right': "biroz o'ngga", 'sharp left': 'keskin chapga', 'sharp right': "keskin o'ngga", straight: "to'g'riga", uturn: 'orqaga qayriling' };
+
+function fillSelects(extra) {
+  for (const id of ['selA', 'selB']) {
+    const s = el(id), cur = s.value;
+    s.innerHTML = '<option value="">— tanlang —</option>' + PRESETS.concat(extra || []).map((p, i) => `<option value="${i}">${p[0]}</option>`).join('') + '<option value="map">📍 Xaritada belgilangan joy</option>';
+    if (cur) s.value = cur;
+  }
+}
+const all = () => PRESETS;
+let lastPts = null;
+function drawOnMap() {
+  if (!map) return;
+  for (const k of ['a', 'b']) if (P[k]) setPoint(k, P[k], P[k].name);
+  if (lastPts) { line?.remove(); line = map.line(lastPts, { color: '#2b67e0', width: 6 }); map.fit(lastPts.filter((_, i) => i % 5 === 0).concat([P.a, P.b]), { maxZoom: 16 }); }
+}
+function setPoint(k, p, name) {
+  P[k] = { lat: p.lat, lng: p.lng, name };
+  if (!map) return;
+  const html = k === 'a' ? YM.MK.pickup(name) : YM.MK.dest(name);
+  mk[k] ? (mk[k].set(p), mk[k].html(html)) : (mk[k] = map.marker(p, { html, anchor: 'bottom', z: 10 }));
+}
+el('selA').onchange = (e) => { const p = all()[e.target.value]; if (p) setPoint('a', { lat: p[1], lng: p[2] }, p[0]); };
+el('selB').onchange = (e) => { const p = all()[e.target.value]; if (p) setPoint('b', { lat: p[1], lng: p[2] }, p[0]); };
+document.querySelectorAll('[data-map]').forEach((b) => (b.onclick = () => {
+  picking = b.dataset.map;
+  el('cOsm').classList.add('picking');
+  el('hint').innerHTML = `<b>${picking === 'a' ? 'Qayerdan' : 'Qayerga'}</b> nuqtasini «Hozirgi» xaritasida bosing…`;
+  el('cOsm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}));
+el('swap').onclick = () => {
+  const a = P.a, b = P.b, va = el('selA').value; el('selA').value = el('selB').value; el('selB').value = va;
+  if (b) setPoint('a', b, b.name); if (a) setPoint('b', a, a.name);
+  if (P.a && P.b) compare();
+};
+el('go').onclick = () => compare();
+
+async function compare() {
+  const { a, b } = P;
+  if (!a || !b) return toast('Ikkala nuqtani tanlang', 'err');
+  // Google (kalitsiz eski embed ko'rinishi) va Yandex (map-widget) — marshrut bilan
+  el('gFrame').innerHTML = `<iframe loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="https://maps.google.com/maps?saddr=${f5(a)}&daddr=${f5(b)}&dirflg=d&hl=uz&output=embed"></iframe>`;
+  el('yFrame').innerHTML = `<iframe loading="lazy" src="https://yandex.uz/map-widget/v1/?rtext=${f5(a)}~${f5(b)}&rtt=auto&lang=uz_UZ"></iframe>`;
+  el('gLink').href = `https://www.google.com/maps/dir/?api=1&origin=${f5(a)}&destination=${f5(b)}&travelmode=driving`;
+  el('yLink').href = `https://yandex.uz/maps/?rtext=${f5(a)}~${f5(b)}&rtt=auto`;
+  // Hozirgi marshrut (m-taxi serveri)
+  el('osmStat').textContent = 'Hisoblanmoqda…'; el('osmTurns').innerHTML = '';
+  try {
+    const j = await fetch(`/api/route?from=${f5(a)}&to=${f5(b)}`).then((r) => r.json());
+    if (j.error) throw new Error(j.error);
+    const pts = [a, ...j.points.map(([lat, lng]) => ({ lat, lng })), b];
+    lastPts = pts; drawOnMap();
+    el('osmStat').innerHTML = `<span>🛣 ${j.km.toFixed(1)} km</span><span>⏱ ~${j.min} daqiqa</span>`;
+    el('osmTurns').innerHTML = (j.steps || []).filter((x) => !['depart', 'new name'].includes(x.type) && !(x.type === 'continue' && x.mod === 'straight'))
+      .map((x) => `<li>${x.type === 'arrive' ? '🏁 Manzil' : x.type.includes('roundabout') ? '⭕ Aylanma yo\'l' : (MOD[x.mod] || x.mod)}${x.name ? ' — ' + x.name : ''}</li>`).join('');
+  } catch (e) { el('osmStat').textContent = 'Marshrut topilmadi: ' + e.message; }
+}
+
+(async () => {
+  fillSelects();
+  // Boshlang'ich misol: Mudin markazi → Qarshi-Mudin bekati (xarita yuklanishini kutmasdan)
+  el('selA').value = '0'; el('selA').onchange({ target: el('selA') });
+  el('selB').value = '2'; el('selB').onchange({ target: el('selB') });
+  compare();
+  map = await YM.create(el('map'), { center: { lat: 38.99, lng: 65.67 }, zoom: 12, controls: ['zoom'] });
+  if (map) map.on('click', (pt) => {
+    if (!picking) return;
+    const k = picking; picking = null;
+    el('cOsm').classList.remove('picking');
+    el(k === 'a' ? 'selA' : 'selB').value = 'map';
+    setPoint(k, pt, k === 'a' ? 'Boshlanish' : 'Manzil');
+    el('hint').textContent = P.a && P.b ? 'Tayyor — «Solishtirish»ni bosing.' : '«Xaritadan» tugmasini bossangiz, pastdagi birinchi xaritada istalgan joyni bosib tanlaysiz.';
+  });
+  drawOnMap();
+})();
+</script>
+</body>
+</html>
