@@ -188,3 +188,26 @@ button.gps { border: 0; cursor: pointer; font-family: inherit; }
 .gps.weak i { background: var(--sun); }
 /* Navbat bekati belgisi */
 .mk-q { background: var(--green); color: #fff; font-weight: 800; font-size: 13px; padding: 4px 9px; border-radius: 10px; border: 2px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.25); white-space: nowrap; }
+
+/* Navigatsiya paneli */
+.trip-eta { display: block; margin-top: -4px; }
+.nav-turn { display: flex; align-items: center; gap: 12px; background: #15171c; color: #fff; border-radius: 16px; padding: 10px 12px; margin-bottom: 8px; }
+.nav-turn .nav-ic { width: 46px; height: 46px; border-radius: 12px; background: var(--blue); display: grid; place-items: center; font-size: 26px; flex: none; }
+.nav-turn b { display: block; font-size: 22px; line-height: 1.1; }
+.nav-turn span { font-size: 13px; opacity: .85; }
+.nav-sum { display: flex; align-items: center; gap: 14px; color: var(--ink-2); font-weight: 700; font-size: 14px; }
+.nav-sum span { display: inline-flex; align-items: center; gap: 5px; }
+.nav-sum .icon { width: 16px; height: 16px; color: var(--blue); }
+.nav-follow { margin-left: auto; width: 42px; height: 42px; border-radius: 12px; border: 0; background: rgba(255,255,255,.14); color: #fff; font-size: 20px; cursor: pointer; flex: none; }
+.nav-follow.sm { width: 34px; height: 34px; font-size: 16px; background: var(--line-2); color: var(--ink); }
+.nav-follow.on { background: var(--blue); color: #fff; }
+.nav-alts { display: flex; gap: 8px; margin-top: 8px; overflow-x: auto; }
+.nav-alts button { flex: none; border: 1.5px solid var(--line, #e6e1d6); background: transparent; color: var(--ink-2); border-radius: 12px; padding: 6px 10px; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.nav-alts button b { display: block; font-size: 13px; color: var(--ink); }
+.nav-alts button.on { border-color: var(--blue); background: rgba(43,103,224,.08); }
+.trip-map { position: relative; }
+.trip .map { height: 320px; }
+.nav-top { position: absolute; left: 10px; right: 10px; top: 10px; z-index: 6; pointer-events: none; }
+.nav-top > * { pointer-events: auto; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.nav-top .nav-turn { margin: 0; }
+.nav-top:empty { display: none; }

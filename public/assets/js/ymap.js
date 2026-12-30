@@ -91,7 +91,9 @@ const YM = (() => {
       if (!j.points || j.points.length < 2) throw new Error('bo\'sh');
       // Yo'lning boshi va oxirini aniq nuqtalarga ulaymiz
       const pts = [a, ...j.points.map(([lat, lng]) => ({ lat, lng })), b];
-      const out = { points: pts, real: true, km: j.km, min: j.min };
+      const conv = (x) => x.points.map(([lat, lng]) => ({ lat, lng }));
+      const out = { points: pts, real: true, km: j.km, min: j.min, steps: j.steps || [], snap: j.snap || [],
+        alts: (j.alts || []).map((x) => ({ points: [a, ...conv(x), b], real: true, km: x.km, min: x.min, steps: x.steps || [] })) };
       routeCache.set(key, out);
       return out;
     } finally { clearTimeout(t); }

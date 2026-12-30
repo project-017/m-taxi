@@ -244,8 +244,17 @@ function moveMe(pt) {
   if (t?.map) {
     if (t.me) t.me.set(pt); else t.me = t.map.marker(pt, { html: YM.MK.car(), z: 8 });
     rot(t.me);
-    // GPS keyin aniqlangan yoki 300 m dan ko'p siljigan bo'lsa — marshrut qayta chiziladi
-    if (!t.routeFrom || YM.km(t.routeFrom, pt) > 0.3) drawTripRoute(t, pt);
+    if (t.eta?.real && t.eta.cum) {
+      const pr = navProgress(t.eta, pt);
+      // Yo'ldan 70 m dan ko'p chiqib ketsa — marshrut qayta hisoblanadi (ko'pi bilan 12 soniyada bir)
+      if (pr.off > 0.07 && Date.now() - (t.routedAt || 0) > 12000) drawTripRoute(t, pt);
+      else {
+        t.prog = pr;
+        t.line?.set([pt, ...t.eta.points.slice(pr.i + 1)]); // o'tilgan qism o'chadi
+        renderNav(t);
+      }
+      if (t.follow) { t.autoMove = true; t.map.setView(pt, Math.max(t.map.zoom || 16, 16), 300); setTimeout(() => (t.autoMove = false), 700); }
+    } else if (!t.routeFrom || YM.km(t.routeFrom, pt) > 0.3) drawTripRoute(t, pt);
   }
   // Xarita bo'limi
   if (S.dmap) {
@@ -482,7 +491,7 @@ function tripView(o) {
   const title = { accepted: 'Mijozga yo\'l oling', arrived: 'Mijozni kuting', ontrip: 'Safar davom etmoqda' }[o.status];
   const homeNote = c.home_note && c.home_lat != null && YM.km({ lat: c.home_lat, lng: c.home_lng }, { lat: o.pickup_lat, lng: o.pickup_lng }) < 0.15 ? c.home_note : '';
   return `<div class="trip">
-    <div class="map" id="tripMap"></div>
+    <div class="trip-map"><div class="map" id="tripMap"></div><div class="nav-top" id="tripTurn"></div></div>
     <div class="trip-body">
       <div class="stepper">${[1, 2, 3, 4].map((i) => `<div class="${i <= STAGES[o.status] ? 'on' : ''}"></div>`).join('')}</div>
       <div class="stage"><div><div class="tiny faint">#${o.id} · ${esc(routeName(o.route_id))}</div><h3>${title}</h3></div>${badge(ORDER_STATUS, o.status)}</div>
@@ -679,12 +688,13 @@ async function mountTripMap(o) {
   // Sahifa qayta chizilganda xaritani saqlab qolamiz (sakramasin)
   if (S.trip && S.trip.id === o.id && S.trip.status === o.status && S.trip.map && !S.trip.el.isConnected) {
     el.replaceWith(S.trip.el);
-    const r = S.trip.eta, eta = $('#tripEta');
-    if (r && eta) eta.innerHTML = `<span>${icon('route')} ${r.km.toFixed(1)} km</span>${r.min ? `<span>${icon('clock')} ~${r.min} daqiqa</span>` : ''}`;
+    renderNav(S.trip);
     return;
   }
+  const fresh = S.trip?.id !== o.id || S.trip?.status !== o.status;
   destroyTripMap();
   const trip = { id: o.id, status: o.status, el };
+  if (fresh && o.status !== 'arrived') setTimeout(() => el.closest('.trip')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300);
   S.trip = trip;
   const drv = S.data.driver;
   const pickup = { lat: o.pickup_lat, lng: o.pickup_lng };
@@ -697,6 +707,7 @@ async function mountTripMap(o) {
   } });
   if (!m || S.trip !== trip) { m?.destroy(); return; }
   trip.map = m;
+  m.on('movestart', () => { if (!trip.autoMove && trip.follow) { trip.follow = false; renderNav(trip); } });
   const c = o.client || {};
   if (c.home_lat != null && YM.km({ lat: c.home_lat, lng: c.home_lng }, pickup) > 0.15) m.marker({ lat: c.home_lat, lng: c.home_lng }, { html: YM.MK.home(c.full_name), z: 3 });
   if (o.status !== 'ontrip') m.marker(pickup, { html: YM.MK.pickup(o.pickup_name || c.full_name || 'Mijoz'), anchor: 'bottom', z: 6 });
@@ -728,17 +739,107 @@ async function drawTripRoute(trip, from, force) {
   try {
     const r = await trip.map.route(from, trip.target);
     if (S.trip !== trip) return;
-    trip.line?.remove();
-    trip.line = trip.map.line(r.points, { color: '#2b67e0', width: 5, dash: r.real ? undefined : [8, 8] });
+    trip.routedAt = Date.now();
     const first = !trip.eta;
-    trip.eta = r;
+    trip.routes = [r, ...(r.alts || [])];
+    trip.pick = 0;
+    showTripRoute(trip, from);
     if (first || force) trip.map.fit([from, trip.target, ...r.points.filter((_, i) => i % 10 === 0)], { maxZoom: 16 });
-    const eta = $('#tripEta');
-    if (eta) eta.innerHTML = `<span>${icon('route')} ${r.km.toFixed(1)} km</span>${r.min ? `<span>${icon('clock')} ~${r.min} daqiqa</span>` : ''}`;
   } catch {} finally {
     trip.routing = false;
     if (trip.again && S.trip === trip) { const f = trip.again; trip.again = null; drawTripRoute(trip, f, true); }
   }
+}
+// Tanlangan yo'lni (ko'k) va muqobillarini (kulrang) chizish
+function showTripRoute(trip, from) {
+  const r = trip.routes[trip.pick];
+  trip.eta = r;
+  if (r.real) navPrep(r);
+  trip.altLines?.forEach((l) => l.remove());
+  trip.altLines = trip.routes.filter((x) => x !== r).map((x) => trip.map.line(x.points, { color: '#9aa3b2', width: 4, casing: false, opacity: 0.85 }));
+  trip.line?.remove();
+  trip.line = trip.map.line(r.points, { color: '#2b67e0', width: 6, dash: r.real ? undefined : [8, 8] });
+  trip.prog = r.cum && from ? navProgress(r, from) : null;
+  renderNav(trip);
+}
+
+// ---------------- Navigatsiya: keyingi burilish, qolgan masofa ----------------
+const toXY = (p, lat0) => [p.lng * 111.32 * Math.cos(lat0 * Math.PI / 180), p.lat * 110.57];
+function navPrep(r) {
+  if (r.cum) return;
+  const pts = r.points, cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + YM.km(pts[i - 1], pts[i]));
+  r.cum = cum;
+  const skip = ['depart', 'new name', 'exit roundabout', 'exit rotary', 'notification'];
+  let from = 0;
+  r.nav = (r.steps || []).filter((x) => !skip.includes(x.type) && !(x.type === 'continue' && (!x.mod || x.mod === 'straight')))
+    .map((x) => {
+      const p = { lat: x.at[0], lng: x.at[1] };
+      let bi = from, bd = Infinity;
+      for (let i = from; i < pts.length; i++) { const d = YM.km(pts[i], p); if (d < bd) { bd = d; bi = i; } }
+      from = bi;
+      return { ...x, along: cum[bi] };
+    });
+}
+// Haydovchi marshrutning qayerida: { i — segment, off — yo'ldan uzoqlik (km), along — bosib o'tilgan (km) }
+function navProgress(r, p) {
+  const pts = r.points, lat0 = p.lat, P = toXY(p, lat0);
+  let best = { off: Infinity, i: 0, t: 0 };
+  for (let i = 0; i < pts.length - 1; i++) {
+    const A = toXY(pts[i], lat0), B = toXY(pts[i + 1], lat0);
+    const dx = B[0] - A[0], dy = B[1] - A[1], L = dx * dx + dy * dy;
+    const t = L ? Math.max(0, Math.min(1, ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / L)) : 0;
+    const d = Math.hypot(A[0] + t * dx - P[0], A[1] + t * dy - P[1]);
+    if (d < best.off) best = { off: d, i, t };
+  }
+  best.along = r.cum[best.i] + best.t * (r.cum[best.i + 1] - r.cum[best.i]);
+  return best;
+}
+const MOD_UZ = { left: 'chapga', right: 'o\'ngga', 'slight left': 'biroz chapga', 'slight right': 'biroz o\'ngga', 'sharp left': 'keskin chapga', 'sharp right': 'keskin o\'ngga', straight: 'to\'g\'riga', uturn: 'orqaga' };
+const MOD_DEG = { straight: 0, 'slight right': 45, right: 90, 'sharp right': 135, uturn: 180, 'sharp left': -135, left: -90, 'slight left': -45 };
+function navText(x) {
+  const m = MOD_UZ[x.mod] || '';
+  if (x.type === 'arrive') return 'Manzilga yetib kelasiz';
+  if (x.mod === 'uturn') return 'Orqaga qayriling';
+  if (x.type === 'roundabout' || x.type === 'rotary') return `Aylanma yo'ldan ${x.exit ? x.exit + '-chiqishga' : ''} chiqing`;
+  if (x.type === 'fork') return `Ayrilishda ${m} yuring`;
+  if (x.type === 'merge') return `${m[0]?.toUpperCase() + m.slice(1)} qo'shiling`;
+  if (x.type === 'end of road') return `Yo'l oxirida ${m} buriling`;
+  if (x.type === 'continue') return `${m[0]?.toUpperCase() + m.slice(1)} davom eting`;
+  return m ? `${m[0].toUpperCase() + m.slice(1)} buriling` : 'To\'g\'riga yuring';
+}
+function navIcon(x) {
+  if (x.type === 'arrive') return '🏁';
+  if (x.type === 'roundabout' || x.type === 'rotary') return '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="10" r="5"/><path d="M12 15v7M17 6l3-3M20 7V3h-4"/></svg>';
+  if (x.mod === 'uturn') return '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21V9a5 5 0 0 1 10 0v4"/><path d="m14 10 4 4 4-4"/></svg>';
+  return `<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(${MOD_DEG[x.mod] || 0}deg)"><path d="M12 21V4M5 11l7-7 7 7"/></svg>`;
+}
+const fmtDist = (k) => (k < 1 ? `${Math.max(10, Math.round(k * 100) * 10)} m` : `${k.toFixed(k < 10 ? 1 : 0)} km`);
+function renderNav(trip) {
+  const el = $('#tripEta');
+  const r = trip?.eta;
+  if (!el || !r) return;
+  const along = trip.prog?.along || 0;
+  const total = r.cum ? r.cum[r.cum.length - 1] : r.km;
+  const left = Math.max(0, total - along);
+  const km = r.cum ? r.km * (left / (total || 1)) : r.km;
+  const min = r.min ? Math.max(1, Math.round(r.min * (left / (total || 1)))) : null;
+  const next = (r.nav || []).find((x) => x.along > along + 0.005);
+  const showTurn = next && (trip.status === 'accepted' || trip.status === 'ontrip');
+  const alts = trip.routes?.length > 1 ? `<div class="nav-alts">${trip.routes.map((x, i) => `<button class="${i === trip.pick ? 'on' : ''}" data-alt="${i}">${i === 0 ? 'Tavsiya' : `${i + 1}-yo'l`}<b>${x.km.toFixed(1)} km · ${x.min || '—'} daq</b></button>`).join('')}</div>` : '';
+  const top = $('#tripTurn');
+  if (top) top.innerHTML = showTurn ? `<div class="nav-turn"><div class="nav-ic">${navIcon(next)}</div><div class="grow"><b>${fmtDist(next.along - along)}</b><span>${esc(navText(next))}${next.name ? ` · ${esc(next.name)}` : ''}</span></div>
+      <button class="nav-follow ${trip.follow ? 'on' : ''}" data-follow title="Meni kuzatib borish">🧭</button></div>` : '';
+  el.innerHTML = `<div class="nav-sum"><span>${icon('route')} ${km.toFixed(1)} km</span>${min ? `<span>${icon('clock')} ~${min} daqiqa</span>` : ''}${r.real ? '' : '<span class="faint">taxminiy</span>'}
+      ${showTurn ? '' : `<button class="nav-follow sm ${trip.follow ? 'on' : ''}" data-follow title="Meni kuzatib borish">🧭</button>`}</div>${alts}`;
+  const scope = el.closest('.trip') || el;
+  $$('[data-alt]', scope).forEach((b) => (b.onclick = () => { trip.pick = +b.dataset.alt; showTripRoute(trip, S.me || trip.routeFrom); toast('Yo\'l tanlandi'); }));
+  $$('[data-follow]', scope).forEach((b) => (b.onclick = () => {
+    trip.follow = !trip.follow;
+    if (trip.follow && S.me) { trip.autoMove = true; trip.map.setView(S.me, 17); setTimeout(() => (trip.autoMove = false), 900); }
+    toast(trip.follow ? '🧭 Xarita sizni kuzatib boradi' : 'Kuzatish o\'chirildi', 'info');
+    renderNav(trip);
+  }));
 }
 function destroyTripMap() { try { S.trip?.map?.destroy(); } catch {} S.trip = null; }
 
